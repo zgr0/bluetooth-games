@@ -1,16 +1,229 @@
 # Wire format
 
-Protocol version: **0** (pre-release, no packets defined yet).
+Protocol version: **1**
 
-Any change to what the encoder writes must bump the version byte carried in
-the handshake and update this file in the same commit (CLAUDE.md → Protocol).
+Any change to what the encoder writes must bump `PROTOCOL_VERSION`
+(`protocol/constants.ts`) and update this file in the same commit
+(CLAUDE.md → Protocol). Peers on different versions refuse each other during
+the handshake with a clear reason; they never half-connect.
 
-## Conventions (to be filled in with the first codec)
+Source of truth: `protocol/codec.ts` (encoders/decoder), `protocol/framing.ts`
+(stream framing), `protocol/handshake.ts`, `protocol/reliable.ts`,
+`protocol/clockSync.ts`, `protocol/session.ts`. The byte layouts below are
+pinned by `protocol/__tests__/codec.test.ts`.
 
-- Endianness: TBD — pick one, never mix
-- Realtime packets: binary, < 100 bytes, carry seq + tick
-- JSON only for lobby / handshake
+## Conventions
+
+- **Big-endian** for every multi-byte field. Never mixed.
+- All realtime frames are binary and **≤ 99 bytes** on the wire (length byte
+  included). No JSON anywhere in v1 — handshake is binary too.
+- `seq` and `tick` are u16 and wrap. Compare with wrapping arithmetic
+  (`protocol/wrap.ts`: `seqNewer`, `seqDiff`), never `<`/`>`. A full tick
+  number is recovered with `unwrapTick(wire16, localTick)` (nearest value).
+- Timestamps (`t0`, `t1`, `t2`) are u32 milliseconds of the *sender's* clock
+  and wrap; differences use `u32Diff`.
+
+## Framing
+
+RFCOMM is a byte stream: one frame may arrive split across reads, several
+frames may arrive in one read. Every frame is prefixed with its length:
+
+```
+offset  size  field
+0       1     len    bytes after this one, 5..98
+1       1     type
+2       2     seq    per-sender frame counter, +1 every frame
+4       2     tick   sender's tick, low 16 bits
+6       n     body   0..93 bytes, layout per type
+```
+
+Overhead is 6 bytes, so a body is at most 93 bytes and a frame at most 99.
+A `len` outside 5..98 means the stream is desynced; there is no resync
+marker, so the receiver drops the connection (`protocol_error`).
 
 ## Packet types
 
-None yet.
+| id   | type      | body                                                               | body size | frame size | sent by |
+|------|-----------|--------------------------------------------------------------------|-----------|------------|---------|
+| 0x01 | HELLO     | `'B'` `'T'` · version u8 · roleIntent u8 · nonce u32               | 8         | 14         | both    |
+| 0x02 | WELCOME   | seed u32                                                           | 4         | 10         | host    |
+| 0x03 | READY     | seed u32                                                           | 4         | 10         | guest   |
+| 0x04 | REJECT    | reason u8 · senderVersion u8                                       | 2         | 8          | both    |
+| 0x10 | KEEPALIVE | —                                                                  | 0         | 6          | both    |
+| 0x11 | PING      | t0 u32                                                             | 4         | 10         | both    |
+| 0x12 | PONG      | t0 u32 (echo) · t1 u32 · t2 u32                                    | 12        | 18         | both    |
+| 0x13 | ACK       | ackId u16 · ackBits u16                                            | 4         | 10         | both    |
+| 0x20 | RELIABLE  | msgId u16 · data (0..91)                                           | 2..93     | 8..99      | both    |
+| 0x30 | GAME      | opaque (0..93) — layout owned by framework/                        | 0..93     | 6..99      | both    |
+
+Fixed-size types must have exactly their body size; anything else is
+`bad_body`. Unknown types are `unknown_type`. The decoder never throws.
+
+`roleIntent`: 0 = any, 1 = host, 2 = guest. Values > 2 are refused (`not_a_peer`).
+
+`reason` (REJECT): 1 = VERSION, 2 = ROLE_CONFLICT, 3 = SEED_MISMATCH.
+Unknown reasons are surfaced as `{ kind: 'rejected', reason }`.
+
+### Frozen forever
+
+So that any future version can still read a peer's version and refuse
+cleanly, these bytes of a HELLO frame must never change meaning:
+
+```
+offset  0    1     2..3  4..5  6    7    8
+        len  0x01  seq   tick  'B'  'T'  version
+```
+
+A HELLO whose version differs from ours is decoded only this far — the rest of
+its body may be any length — and is answered with REJECT(VERSION).
+
+Two more constraints follow from framing and are equally permanent: every
+future frame (HELLO above all) must keep the 1-byte length prefix with
+`len` in 5..98, or a v1 reader treats it as stream desync and drops the link
+with `protocol_error` before it ever sees the version.
+
+## Handshake
+
+Starts when the transport reports `connected`. Each side sends at most one
+frame per pump, so messages below are always separate frames.
+
+```
+A (intent host)                         B (intent guest)
+  HELLO(v1, host, nonceA)  ───────►
+                           ◄───────  HELLO(v1, guest, nonceB)
+  [roles settled: A host]                [roles settled: B guest]
+  WELCOME(seed)            ───────►
+                           ◄───────  READY(seed)          B established
+  A established
+```
+
+1. **Version** is checked first. Mismatch → send REJECT(VERSION, ourVersion),
+   fail `version_mismatch { localVersion, remoteVersion }`, hang up once the
+   REJECT write completes (or after 500 ms). Both sides detect it
+   independently from each other's HELLO; a REJECT received alone gives the
+   same failure.
+2. **Bad magic** or any undecodable frame before establishment → `not_a_peer`.
+3. **Roles**: host+guest as stated; `any` takes the complement; any+any → the
+   larger nonce hosts; equal nonces → both draw a new nonce and resend HELLO.
+   host+host or guest+guest → REJECT(ROLE_CONFLICT).
+4. **Seed** = `mixSeed(hostNonce, guestNonce)` (`protocol/handshake.ts`), never
+   0 (xorshift32 has a fixed point at 0). The host sends it in WELCOME; the
+   guest checks it against its own computation and echoes it in READY.
+   Disagreement → REJECT(SEED_MISMATCH).
+5. **Retransmission**: HELLO every 250 ms until roles settle (the guest keeps
+   sending HELLO until WELCOME). The host resends WELCOME every 250 ms until
+   READY, and answers any later HELLO with its own HELLO (the guest may never
+   have heard it). The guest answers *every* WELCOME with READY. 5 s without
+   establishing → `handshake_timeout`.
+
+Before a side is established it drops (and counts) PING, PONG, ACK, RELIABLE
+and GAME frames. KEEPALIVE frames flow from the first pump.
+
+## One frame per pump
+
+`ProtocolSession.pump(tick)` is called at a fixed 60 Hz by the framework and
+emits exactly one frame every call — KEEPALIVE when there is nothing else.
+Idle keepalives are mandatory: Android drops an idle Bluetooth link into
+sniff mode and the next packet arrives 100 ms+ late. Priority per pump:
+
+```
+handshake (REJECT > READY > HELLO echo > HELLO/WELCOME) > PONG > ACK
+  > due RELIABLE > due PING > GAME > KEEPALIVE
+```
+
+A pump spent on PING/PONG/ACK/RELIABLE displaces that tick's GAME payload.
+Steady state that is 4 PING + 4 PONG per second per side (~13 % of pumps);
+game inputs should carry redundancy (e.g. the last few ticks) to cover it.
+During the guest's ~0.5 s sync burst right after connecting, the guest sends
+PINGs and the host PONGs on every pump, so neither sends GAME — the burst
+belongs in the lobby, not mid-match.
+
+`pump` must keep being called after the session fails: a failing session
+hangs up from there if its REJECT write has not completed within 500 ms
+(`close()` hangs up immediately).
+
+The send queue under `pump` coalesces (`protocol/sendQueue.ts`): if a write
+is still in flight, the newest frame replaces the waiting one. Depth ≤ 1,
+always. One refinement: a waiting control frame (handshake, PING, PONG, ACK,
+RELIABLE) is never overwritten by GAME or KEEPALIVE — the newcomer is dropped
+instead — so control traffic survives a link slower than one write per pump.
+Nothing that must arrive relies on the queue — see below.
+
+## Sequence numbers and loss
+
+`seq` increments on every frame. The receiver counts gaps as `lost`; that
+includes frames the sender's own queue coalesced away (compare with the
+sender's `queueReplaced`/`queueDropped`) and overcounts if the link reorders.
+
+GAME frames older than the newest GAME already delivered are dropped as
+stale. Because `seq` advances on every frame (KEEPALIVE included), that
+reference is forgotten once the peer's `seq` is more than 0x4000 past it —
+otherwise, after ~9 minutes without GAME traffic, half-space wraparound would
+make every new GAME frame look old. GAME data is never retransmitted.
+
+## Reliable channel (RELIABLE + ACK)
+
+For small control messages (lobby, round events), ≤ 91 bytes each.
+
+- Own u16 `msgId`, independent of `seq`; wraps.
+- At most 16 messages outstanding; more → `window_full`.
+- Receiver delivers strictly in `msgId` order, drops duplicates, buffers
+  out-of-order arrivals within the window, and owes an ACK after every
+  RELIABLE frame (duplicates included — the previous ACK may have been lost).
+- `ACK.ackId` = last `msgId` delivered in order (0xFFFF before the first);
+  `ACK.ackBits` bit *i* set ⇔ `ackId + 2 + i` has been received (buffered).
+- An ACK for a `msgId` beyond the last one sent is ignored.
+- Sender resends the oldest unACKed message when due. RTO = 250 ms before
+  any RTT sample, then `clamp(rtt_p95 + 34 ms, 60, 1000)`; doubles per
+  attempt, each interval capped at 2 s; after 8 attempts the session fails
+  with `peer_unresponsive` (~12 s worst case).
+
+## RTT and clock sync (PING / PONG)
+
+```
+t0  PING sent        (sender clock)
+t1  PING received    (responder clock)
+t2  PONG sent        (responder clock)
+t3  PONG received    (sender clock)
+
+rtt = (t3 − t0) − (t2 − t1)
+```
+
+- **RTT** feeds `RttEstimator`: last 256 samples, nearest-rank p50/p95/p99,
+  plus RFC 3550-style smoothed |ΔRTT| as `jitter`. No mean RTT is computed
+  anywhere — p99 is what ruins a match.
+- **Clock offset** θ = responder clock − sender clock. Each exchange bounds
+  θ from both sides: `a = t1 − t0 = θ + outbound`, `b = t2 − t3 = θ − return`.
+  Assuming the radio's delay floor is equal both ways, θ ≈ (min a + max b)/2
+  over the last 32 exchanges. This uses the fastest outbound leg and the
+  fastest return leg even when they came from different exchanges. Under the
+  `bad` profile (150 ± 50 ms, 2 % loss) it lands within 5 ms of the truth
+  (2000-seed simulation; tests assert ≤ 8 ms, half a tick).
+  A per-direction difference in *base* delay biases θ by half that
+  difference; no round-trip method can observe it.
+- **Cadence**: the guest bursts a PING every pump until it has 32 samples
+  (~0.6 s), then pings every 250 ms to track drift. The host is the time
+  authority and pings every 250 ms for its own RTT metric only.
+- Ticks: `ClockSync.tickAt(localMs, epochHostMs) = floor((hostNow − epoch) × 60 / 1000)`.
+
+## Failures a session reports
+
+Handshake: `version_mismatch`, `role_conflict`, `seed_mismatch`,
+`not_a_peer`, `rejected`, `handshake_timeout`.
+
+Link: `connect_failed` (transport could not connect), `link_lost` (transport
+went down), `protocol_error` (framing desync, or undecodable frame after
+establishment), `peer_unresponsive` (a reliable message exhausted its
+retries), `peer_timeout` (no frame at all from an established peer for 3 s —
+it sends 60/s), `write_stalled` (a write in flight with none completing for
+2 s).
+
+All are values passed to `onFailed`; nothing throws. None of them changes
+the bytes on the wire, so none required a version bump.
+
+## Version history
+
+| version | change |
+|---------|--------|
+| 0       | pre-release placeholder, nothing defined |
+| 1       | first wire format: framing, 10 packet types, handshake, reliable channel, PING/PONG clock sync |

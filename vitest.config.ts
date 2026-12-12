@@ -8,5 +8,13 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['{transport,protocol,framework,games,ui}/**/*.test.ts'],
+    // `npm run test:coverage`. Thresholds cover the headless layers; the
+    // Kotlin RFCOMM module is verified on hardware instead.
+    coverage: {
+      provider: 'v8',
+      include: ['transport/**/*.ts', 'protocol/**/*.ts'],
+      exclude: ['**/__tests__/**'],
+      thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
+    },
   },
 });

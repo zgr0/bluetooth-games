@@ -18,7 +18,7 @@ const forbid = (layers, why) => ({
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ['node_modules/**', 'android/**', '.expo/**', 'dist/**'],
+    ignores: ['node_modules/**', 'android/**', '.expo/**', 'dist/**', 'coverage/**'],
   },
 
   // Named exports only (CLAUDE.md → Conventions). Tool config files are exempt.
