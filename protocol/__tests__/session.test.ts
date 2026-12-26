@@ -508,6 +508,17 @@ describe('ProtocolSession refusal and failure', () => {
     expect(a.failure()).toBeNull();
   });
 
+  it('pendingReliable counts messages until the peer ACKs them', () => {
+    const { a, run } = pair();
+    run(1000);
+    expect(a.pendingReliable()).toBe(0);
+    expect(a.sendReliable(new Uint8Array(1)).ok).toBe(true);
+    expect(a.sendReliable(new Uint8Array(1)).ok).toBe(true);
+    expect(a.pendingReliable()).toBe(2);
+    run(500);
+    expect(a.pendingReliable()).toBe(0);
+  });
+
   it('listeners can unsubscribe', () => {
     const { a, b, run } = pair();
     let n = 0;

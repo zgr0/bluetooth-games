@@ -1,0 +1,121 @@
+{
+ "seed": 2,
+ "ticks": 500,
+ "expect": {
+  "winner": 1,
+  "moves": 7
+ },
+ "log": [
+  {
+   "tick": 5,
+   "player": 1,
+   "input": 5
+  },
+  {
+   "tick": 10,
+   "player": 0,
+   "input": 0
+  },
+  {
+   "tick": 12,
+   "player": 0,
+   "input": 5
+  },
+  {
+   "tick": 12,
+   "player": 1,
+   "input": 6
+  },
+  {
+   "tick": 13,
+   "player": 0,
+   "input": 5
+  },
+  {
+   "tick": 40,
+   "player": 1,
+   "input": 5
+  },
+  {
+   "tick": 41,
+   "player": 0,
+   "input": 12
+  },
+  {
+   "tick": 41,
+   "player": 1,
+   "input": 1
+  },
+  {
+   "tick": 50,
+   "player": 1,
+   "input": 1
+  },
+  {
+   "tick": 70,
+   "player": 0,
+   "input": 9
+  },
+  {
+   "tick": 70,
+   "player": 1,
+   "input": 9
+  },
+  {
+   "tick": 71,
+   "player": 0,
+   "input": 2
+  },
+  {
+   "tick": 90,
+   "player": 1,
+   "input": 2
+  },
+  {
+   "tick": 91,
+   "player": 1,
+   "input": 3
+  },
+  {
+   "tick": 120,
+   "player": 0,
+   "input": 3
+  },
+  {
+   "tick": 150,
+   "player": 1,
+   "input": 6
+  },
+  {
+   "tick": 151,
+   "player": 0,
+   "input": 7
+  },
+  {
+   "tick": 200,
+   "player": 0,
+   "input": 4
+  },
+  {
+   "tick": 201,
+   "player": 1,
+   "input": 4
+  },
+  {
+   "tick": 230,
+   "player": 0,
+   "input": 1
+  },
+  {
+   "tick": 300,
+   "player": 0,
+   "input": 6
+  },
+  {
+   "tick": 300,
+   "player": 1,
+   "input": 8
+  }
+ ],
+ "finalHash": 2798188294
+}

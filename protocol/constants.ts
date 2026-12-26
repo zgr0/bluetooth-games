@@ -1,8 +1,13 @@
 /**
  * Wire protocol constants. Any change to what the encoder writes must bump
  * PROTOCOL_VERSION and update docs/wire-format.md in the same commit.
+ *
+ * v2: the framework's match messages (inside RELIABLE payloads) became part
+ * of the wire contract. The codec is unchanged, but a v1 build would connect
+ * and then never answer MATCH_START — a half-connect — so it must be refused
+ * at the handshake instead.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** 'B','T' — lets a HELLO from a non-peer be told apart from a version mismatch. */
 export const MAGIC_0 = 0x42;

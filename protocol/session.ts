@@ -250,6 +250,14 @@ export class ProtocolSession {
     return OK_VOID;
   }
 
+  /**
+   * Reliable messages sent but not yet ACKed by the peer. Lets a caller hang
+   * up only once its last word (e.g. a goodbye) is known to have arrived.
+   */
+  pendingReliable(): number {
+    return this.reliable.outstanding();
+  }
+
   sendReliable(bytes: Uint8Array): Result<number, SendError> {
     if (this.st !== 'established') return err({ kind: 'not_established' });
     return this.reliable.send(bytes, this.clock.now());

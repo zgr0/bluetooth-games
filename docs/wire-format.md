@@ -1,6 +1,6 @@
 # Wire format
 
-Protocol version: **1**
+Protocol version: **2**
 
 Any change to what the encoder writes must bump `PROTOCOL_VERSION`
 (`protocol/constants.ts`) and update this file in the same commit
@@ -16,7 +16,8 @@ pinned by `protocol/__tests__/codec.test.ts`.
 
 - **Big-endian** for every multi-byte field. Never mixed.
 - All realtime frames are binary and **≤ 99 bytes** on the wire (length byte
-  included). No JSON anywhere in v1 — handshake is binary too.
+  included). No JSON anywhere on the wire — handshake and framework messages
+  are binary too.
 - `seq` and `tick` are u16 and wrap. Compare with wrapping arithmetic
   (`protocol/wrap.ts`: `seqNewer`, `seqDiff`), never `<`/`>`. A full tick
   number is recovered with `unwrapTick(wire16, localTick)` (nearest value).
@@ -89,8 +90,8 @@ frame per pump, so messages below are always separate frames.
 
 ```
 A (intent host)                         B (intent guest)
-  HELLO(v1, host, nonceA)  ───────►
-                           ◄───────  HELLO(v1, guest, nonceB)
+  HELLO(v2, host, nonceA)  ───────►
+                           ◄───────  HELLO(v2, guest, nonceB)
   [roles settled: A host]                [roles settled: B guest]
   WELCOME(seed)            ───────►
                            ◄───────  READY(seed)          B established
@@ -206,6 +207,55 @@ rtt = (t3 − t0) − (t2 − t1)
   authority and pings every 250 ms for its own RTT metric only.
 - Ticks: `ClockSync.tickAt(localMs, epochHostMs) = floor((hostNow − epoch) × 60 / 1000)`.
 
+## Framework messages (RELIABLE payload)
+
+Version 2 puts the framework's match protocol on the wire. These messages
+travel as the `data` of RELIABLE frames (ordered, ACKed, ≤ 91 bytes) and are
+encoded/decoded by `framework/match/messages.ts`, pinned by
+`framework/__tests__/messages.test.ts`. The protocol layer treats them as
+opaque bytes. Byte 0 is the message type; big-endian as everywhere else.
+
+| id   | type        | body after the type byte                                  | total | sent by |
+|------|-------------|-----------------------------------------------------------|-------|---------|
+| 0x01 | MATCH_START | gameId u8 · gameVersion u8 · round u8 · seed u32          | 8     | host    |
+| 0x02 | MOVE_REQ    | round u8 · input u16                                      | 4     | guest   |
+| 0x03 | COMMIT      | round u8 · tick u32 · player u8 · input u16 · hashAfter u32 | 13  | host    |
+| 0x04 | MOVE_NACK   | round u8                                                  | 2     | host    |
+| 0x05 | REMATCH_REQ | round u8 (the round that just ended)                      | 2     | both    |
+| 0x06 | BYE         | reason u8: 0 = leave, 1 = game_mismatch, 2 = desync       | 2     | both    |
+
+A message is a `bad_message` — the receiver ends the match, it does not
+guess — if its type is unknown, its length differs from the table, or a field
+is out of range: COMMIT `player` > 1, BYE `reason` > 2, MATCH_START `seed` = 0
+(xorshift32 is stuck at 0). So is a message sent by the wrong role (e.g. a
+COMMIT reaching the host) or a MATCH_START for a round out of sequence.
+
+- **Host is authoritative.** Only the host runs `step()` on a move first. It
+  sends COMMIT for every accepted move — its own and the guest's — and
+  MOVE_NACK for a guest move its `step()` ignored.
+- `round` (u8, wraps) tags every in-match message; anything for another round
+  is stale and ignored.
+- `seed` = `seedForRound(handshakeSeed, round)` (`framework/sim/seed.ts`).
+  The guest derives it independently and refuses a MATCH_START that
+  disagrees (BYE desync).
+- `gameId`/`gameVersion` must equal the guest's module, else BYE
+  game_mismatch. A rules change bumps `gameVersion`, not the protocol version.
+- `tick` is the host's round tick of the commit; `input` the GameModule
+  input code (0 = none); `player` 0 = host, 1 = guest. Commit ticks strictly
+  increase within a round (two moves landing in one tick go out on
+  consecutive ticks), so the commit sequence is also a valid replay log; a
+  COMMIT whose tick does not advance is a `bad_message`.
+- `hashAfter` = FNV-1a 32 over `GameModule.serialize()` of the state after
+  the commit. The guest applies the same input at the same tick and compares;
+  a mismatch (or the guest's `step()` ignoring the input) is a desync: BYE
+  desync and end. Divergence is detected at the first move, not seen later.
+- **Rematch**: either side sends REMATCH_REQ after a terminal state; when the
+  host has both, it sends MATCH_START with `round + 1`.
+- **BYE** is a graceful leave. The sender hangs up once the BYE is ACKed (or
+  after 30 ticks); the receiver keeps pumping a few ticks so the ACK goes out,
+  then hangs up. A peer that just vanishes is reported as a session failure
+  instead.
+
 ## Failures a session reports
 
 Handshake: `version_mismatch`, `role_conflict`, `seed_mismatch`,
@@ -227,3 +277,4 @@ the bytes on the wire, so none required a version bump.
 |---------|--------|
 | 0       | pre-release placeholder, nothing defined |
 | 1       | first wire format: framing, 10 packet types, handshake, reliable channel, PING/PONG clock sync |
+| 2       | framework match messages inside RELIABLE (MATCH_START, MOVE_REQ, COMMIT, MOVE_NACK, REMATCH_REQ, BYE); frames unchanged. v1 builds would connect and never answer MATCH_START, so they are refused at the handshake |

@@ -1,20 +1,12 @@
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+
+import { DemoScreen } from './DemoScreen';
 
 export function App() {
   return (
-    <View style={styles.container}>
-      <Text>Bluetooth Games — scaffold</Text>
-      <StatusBar style="auto" />
-    </View>
+    <>
+      <DemoScreen />
+      <StatusBar style="dark" />
+    </>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});
