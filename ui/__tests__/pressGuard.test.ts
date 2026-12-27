@@ -12,7 +12,7 @@ const IDLE: ShellView = {
 const TICKET = { code: 'ABCD', nameHash: 7 };
 const room = (stage: RoomView['stage']): ShellView => ({ ...IDLE, mode: 'room', room: { stage, link: 'ok' } as RoomView });
 const ROOM: RoomView = {
-  stage: 'match', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const failed: ShellView = { ...IDLE, problem: 'not_found' };
@@ -43,6 +43,16 @@ describe('a second tap at the same place', () => {
     ['a last move, then Next round', ['home', inRoom({})], ['home', inRoom({}), null, WON]],
     ['Next round, then a move in it', ['home', inRoom({}), null, WON], ['home', inRoom({})]],
     ['Next round, then Rematch', ['home', inRoom({}), null, WON], ['home', inRoom({ stage: 'series_over' }), null, WON]],
+    [
+      'Back to lobby, then Leave in its place',
+      ['home', inRoom({ stage: 'series_over' }), null, WON],
+      ['home', inRoom({ stage: 'series_over', reachable: false }), null, WON],
+    ],
+    [
+      'Leave, then Back to lobby in its place',
+      ['home', inRoom({ stage: 'series_over', link: 'hold_on', reachable: false })],
+      ['home', inRoom({ stage: 'series_over' })],
+    ],
     ['a move, then Leave on the overlay', ['home', inRoom({})], ['home', inRoom({ link: 'reconnecting' })]],
     ['Leave, then Try again', ['home', inRoom({ link: 'reconnecting' })], ['home', inRoom({ link: 'gave_up' })]],
     ['Try again, then what was under it', ['home', inRoom({ link: 'gave_up' })], ['home', inRoom({})]],
@@ -94,6 +104,11 @@ it('play and small news in a room do not hold the taps up', () => {
     ['home', inRoom({ link: 'hold_on' }, game(true, [0, 1]))], // brings no button
     ['home', inRoom({ peer: { nickname: 'Işıl', powerSave: true } }, game(true, [0, 1])), null, { powerSave: true }],
   );
+  // A button that can be used, or not any more, is still the same button.
+  const gone = { reachable: false };
+  same(['home', inRoom({}, game(true, [0, 1]))], ['home', inRoom(gone, game(true, [0, 1]))]);
+  same(['home', inRoom({}), null, WON], ['home', inRoom(gone), null, WON], ['home', inRoom({ ...gone, link: 'hold_on' }), null, WON]);
+  same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', ...gone })]);
   const over = (r: Partial<RoomView>): State => ['home', inRoom({ stage: 'series_over', ...r }), null, WON];
   same(over({}), over({ rematch: { local: false, peer: true } }), over({ rematch: { local: true, peer: true } }));
   same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', pick: { gameId: 2, bestOf: 5 } })]);

@@ -20,7 +20,7 @@ const IDLE: ShellView = {
   mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null, simulated: false,
 };
 const LOBBY: RoomView = {
-  stage: 'lobby', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: TICTACTOE_ID, bestOf: 3 },
+  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: TICTACTOE_ID, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const PLAYING: Phase = { kind: 'playing', round: 0 };

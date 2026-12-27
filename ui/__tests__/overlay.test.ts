@@ -12,7 +12,7 @@ import { friendGone, offersVisible, overlayFor, panelFor, resultAfter, roundRuns
 import type { ShellView } from '../shell/shellTypes';
 
 const ROOM: RoomView = {
-  stage: 'match', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const at = (link: LinkStage, r: Partial<RoomView> = {}): RoomView => ({ ...ROOM, link, ...r });
@@ -59,13 +59,18 @@ it('offers to be found again only to a host who is out of sight, while the frien
   expect(offersVisible(view({ me: 1, link: 'gave_up' }))).toBe(false); // a guest calls, nobody has to find it
 });
 
-it('the friend is gone once the link has failed the match, not when the match has ended in another way', () => {
-  const over = (reason: EndReason) => view({}, { kind: 'ended', reason });
-  expect(friendGone(view({}, DEAD))).toBe(true);
-  expect(friendGone(over({ kind: 'send_failed' }))).toBe(true);
-  for (const link of ['hold_on', 'reconnecting', 'gave_up'] as const) expect(friendGone(view({ link }))).toBe(true);
-  for (const kind of ['left', 'peer_left', 'game_mismatch', 'bad_message'] as const) expect(friendGone(over({ kind }))).toBe(false);
-  for (const v of [view(), view({}, OVER), view({ stage: 'series_over' }, null)]) expect(friendGone(v)).toBe(false);
+it('the friend is gone once the room can tell it nothing or has not heard it for 2 s, whatever became of the match', () => {
+  const over = (reason: EndReason): Phase => ({ kind: 'ended', reason });
+  const phases = [PLAYING, OVER, DEAD, null, over({ kind: 'send_failed' }), over({ kind: 'left' }), over({ kind: 'peer_left' })];
+  for (const stage of ['lobby', 'match', 'series_over'] as const) {
+    for (const phase of phases) {
+      expect(friendGone(view({ stage }, phase))).toBe(false);
+      expect(friendGone(view({ stage, reachable: false }, phase))).toBe(true);
+      // Quiet, but the socket still stands.
+      for (const link of ['hold_on', 'reconnecting', 'gave_up'] as const) expect(friendGone(view({ stage, link }, phase))).toBe(true);
+    }
+  }
+  expect(friendGone({ ...view(), room: null })).toBe(false);
 });
 
 describe('the result of the round on screen', () => {

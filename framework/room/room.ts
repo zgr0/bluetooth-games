@@ -38,7 +38,15 @@ export type RoomNotice =
 
 export type RoomView = {
   readonly stage: 'connecting' | 'lobby' | 'match' | 'series_over' | 'ended';
+  /** How long the friend has not been heard, for the player to read. A dropped socket shows here only after 2 s. */
   readonly link: LinkStage;
+  /**
+   * The friend can be told something right now: the socket is up, and both phones
+   * know where they are. False from the tick after a drop until the host's first
+   * word on the next session, and at the very start until the guest has that
+   * word. Still true while a connected friend has merely gone quiet: see `link`.
+   */
+  readonly reachable: boolean;
   readonly me: PlayerIndex;
   readonly peer: { readonly nickname: string; readonly powerSave: boolean } | null;
   readonly pick: { readonly gameId: number; readonly bestOf: BestOf };
@@ -145,6 +153,7 @@ export class Room {
     this.v = {
       stage: 'connecting',
       link: 'ok',
+      reachable: false,
       me: this.me,
       peer: null,
       pick: { gameId: cfg.games[0]?.id ?? 0, bestOf: 3 },
@@ -674,6 +683,9 @@ export class Room {
    * nested call has told everybody the newest view, so the outer one stops.
    */
   private publish(): void {
+    // Here, because it changes with the socket, with landing and with the end.
+    const reachable = this.v.stage !== 'ended' && this.settled();
+    if (reachable !== this.v.reachable) this.set({ reachable }); // asked first: set() allocates, and this runs on every tick
     if (this.current !== this.shownMatch) {
       // A new match can look like the old one, score included.
       if (this.v === this.shown) this.v = { ...this.v };

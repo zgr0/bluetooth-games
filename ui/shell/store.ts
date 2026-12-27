@@ -15,6 +15,7 @@ export { BACK_AGAIN_MS, canRetry, screenFor, whatIsShown, type Primer, type Rout
  */
 export const { useShell, client: shellClient } = createShellStore({
   start: startShell,
+  now: () => performance.now(),
   storage: mmkvStorage(),
   simulated: SIMULATED,
   apiLevel: Number(Platform.Version),

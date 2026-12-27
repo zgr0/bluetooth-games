@@ -6,7 +6,7 @@ import { GAMES } from '../../games/registry';
 import { Action, Chip, INK, MINE, MUTED, THEIRS } from '../controls';
 import { useStrings } from '../i18n/useStrings';
 import { PairMark } from '../PairMark';
-import { isCovered } from '../shell/roomShown';
+import { friendGone, isCovered } from '../shell/roomShown';
 import { useShell } from '../shell/store';
 import { isRoomy, Page } from './Page';
 
@@ -16,6 +16,7 @@ const ROUNDS: readonly BestOf[] = [1, 3, 5];
 export function LobbyScreen() {
   const s = useStrings();
   const room = useShell((x) => x.view.room);
+  const gone = useShell((x) => friendGone(x.view));
   const nickname = useShell((x) => x.settings.nickname);
   const powerSave = useShell((x) => x.powerSave);
   const roomy = isRoomy(useWindowDimensions());
@@ -24,9 +25,11 @@ export function LobbyScreen() {
   const { peer, pick, notice, link } = room;
   const host = room.me === 0;
   const friend = peer?.nickname || s.noName;
-  // The friend would not hear of it. The overlay says why nothing happens.
-  const here = link === 'ok';
-  const state = { ok: s.connected, hold_on: s.holdOn, reconnecting: s.reconnecting, gave_up: s.gaveUp }[link];
+  // The friend would not hear of a choice or of Start, and the overlay says so only
+  // 2 s after a drop. A guest chooses nothing, and does not count as reachable for a
+  // moment at the very start: that must not look like trouble.
+  const here = host ? !gone : link === 'ok';
+  const state = here ? s.connected : { ok: s.holdOn, hold_on: s.holdOn, reconnecting: s.reconnecting, gave_up: s.gaveUp }[link];
   return (
     <Page
       actions={
@@ -56,7 +59,7 @@ export function LobbyScreen() {
       {peer?.powerSave ? <Note>{s.powerSavePeer(friend)}</Note> : null}
 
       {host ? (
-        <View style={styles.picker} pointerEvents={here ? 'auto' : 'none'}>
+        <View style={[styles.picker, !here && styles.off]} pointerEvents={here ? 'auto' : 'none'}>
           <Text style={styles.question} accessibilityRole="header">
             {s.whichGame}
           </Text>
@@ -115,6 +118,7 @@ const styles = StyleSheet.create({
   state: { fontSize: 17, color: MUTED, textAlign: 'center', marginTop: 4 },
   note: { fontSize: 17, lineHeight: 24, color: INK, backgroundColor: '#e8ecf1', borderRadius: 16, paddingHorizontal: 16, paddingVertical: 12 },
   picker: { gap: 12 },
+  off: { opacity: 0.4 },
   question: { fontSize: 20, fontWeight: '800', color: INK, marginTop: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   watching: { alignItems: 'center', gap: 6, paddingVertical: 12 },

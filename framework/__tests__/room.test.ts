@@ -34,6 +34,26 @@ describe('Room: lobby', () => {
     expect(p.guest.view()).toMatchObject({ me: 1, link: 'ok', peer: { nickname: 'Ayşe', powerSave: false }, end: null });
   });
 
+  it.each(PROFILES)('%s: the guest can tell the friend something once the host has said where both are, the host at once', (options) => {
+    const p = roomPair({ options });
+    const seen = p.rooms.map((r) => {
+      const list: boolean[] = [];
+      r.onChange((v) => v.stage === 'lobby' && list.push(v.reachable));
+      return list;
+    });
+    expect(p.rooms.map((r) => r.view().reachable)).toEqual([false, false]);
+    p.reach('lobby');
+    p.run(1000);
+    expect(p.rooms.map((r) => r.view().reachable)).toEqual([true, true]);
+    expect(seen[0]).toEqual(seen[0]!.map(() => true));
+    // Not again false once it was true.
+    expect(seen[1]).toEqual([...seen[1]!].sort());
+    p.guest.leave();
+    p.reach('ended');
+    p.run(50);
+    expect(p.rooms.map((r) => r.view().reachable)).toEqual([false, false]);
+  });
+
   it("the host's pick shows on the guest; the guest cannot pick or start", () => {
     const p = roomPair({ games: [oneMove(), oneMove({ id: 7 })], guestGames: [oneMove({ id: 7 }), oneMove()] });
     expect(p.host.pickGame(7, 5)).toBe(false); // not in the lobby yet

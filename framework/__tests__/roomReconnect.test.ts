@@ -50,6 +50,7 @@ const linksOf = (r: Room) => {
   return seen;
 };
 const links = (p: Pair) => p.rooms.map((r) => r.view().link);
+const reachable = (p: Pair) => p.rooms.map((r) => r.view().reachable);
 const ends = (p: Pair) => p.rooms.map((r) => r.view().end);
 const notices = (p: Pair) => p.rooms.map((r) => r.view().notice);
 const wins = (p: Pair) => p.rooms.map((r) => r.view().series.wins);
@@ -134,7 +135,7 @@ describe('Room: the link drops and comes back', () => {
     cutFor(p, 200);
     p.reachPhase('playing');
     p.rooms.forEach((r, i) => {
-      expect(seen[i]).toEqual([r.match()]);
+      expect(seen[i]!.at(-1)).toBe(r.match());
       expect(r.view()).toEqual(views[i]);
       expect(r.view()).not.toBe(views[i]); // or a store would not notice
     });
@@ -276,13 +277,52 @@ describe('Room: the link drops and comes back', () => {
       };
       for (let i = 0; i < 400; i++) step();
       expect(between).toBeGreaterThan(0);
-      expect(throws).toBe(2); // hold_on, reconnecting
+      expect(throws).toBe(3); // not reachable, hold_on, reconnecting
       p.link.restore();
       for (let i = 0; i < 200; i++) step();
       expect(links(p)).toEqual(['ok', 'ok']);
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('Room: whether the friend can be told anything', () => {
+  it.each<[string, () => Pair]>([
+    ['the lobby', () => inLobby()],
+    ['a match', () => inMatch()],
+    ['series_over', () => seriesOver()],
+    ['series_over without a controller', () => decidedByHost()],
+  ])('%s: no from the moment the socket drops, yes again once both know where they are', (_, make) => {
+    const p = make();
+    p.run(500);
+    expect(reachable(p)).toEqual([true, true]);
+    linkDown(p);
+    expect([links(p), reachable(p)]).toEqual([['ok', 'ok'], [false, false]]);
+    p.link.restore();
+    together(p);
+    expect(reachable(p)).toEqual([true, true]);
+  });
+
+  it('yes while a match is only announced, and while our own goodbye to a match is under way', () => {
+    const p = inLobby();
+    p.run(500);
+    const seen: boolean[] = [];
+    for (const r of p.rooms) r.onChange((v) => seen.push(v.reachable));
+    p.startMatch();
+    p.guest.backToLobby();
+    p.reach('lobby');
+    p.run(500);
+    expect(new Set(seen)).toEqual(new Set([true]));
+  });
+
+  it('a friend who has only gone quiet can still be told something, until the session gives up', () => {
+    const p = inMatch();
+    p.link.setOptions({ dropRate: 1 });
+    p.run(2500);
+    expect([links(p), reachable(p)]).toEqual([['hold_on', 'hold_on'], [true, true]]);
+    p.run(1000);
+    expect([links(p), reachable(p)]).toEqual([['hold_on', 'hold_on'], [false, false]]);
   });
 });
 
@@ -411,7 +451,7 @@ describe('Room: where both land', () => {
     });
     cutFor(p, 200); // too short for `link` to change
     p.rooms.forEach((r, i) => {
-      expect(seen[i]).toEqual([null]);
+      expect(seen[i]!.at(-1)).toBeNull();
       expect(r.view()).toEqual(views[i]);
       expect(r.view()).not.toBe(views[i]);
     });

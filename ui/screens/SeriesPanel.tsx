@@ -38,7 +38,8 @@ export function SeriesPanel() {
   const color = kind === 'next' && result?.kind === 'draw' ? INK : won ? MINE : THEIRS;
   const phase = game?.phase;
   const ready = phase?.kind === 'round_over' && phase.localRematch;
-  // Until the friend is back, or a new match has taken this one's place.
+  // Until the friend is back. And a match that has ended is not coming back: the
+  // next one is on its way, or we are on ours to the lobby.
   const waits = gone || phase?.kind === 'ended';
   return (
     <View style={styles.place} pointerEvents="box-none">
@@ -64,8 +65,7 @@ export function SeriesPanel() {
           <>
             <Line text={rematch.local || gone ? s.waitingForFriend : rematch.peer ? s.friendWantsRematch : ''} />
             <Action label={s.rematch} look="solid" color={MINE} disabled={rematch.local || waits} onPress={() => send({ type: 'rematch' })} />
-            {/* It says what back() does. PressGuard does not hear of the change: both are the
-                way out, and the friend is lost either way. */}
+            {/* It says what back() does. */}
             <Action label={gone ? s.leave : s.backToLobby} look="quiet" color={INK} onPress={back} />
           </>
         )}

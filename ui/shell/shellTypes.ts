@@ -28,7 +28,7 @@ export type ShellView = {
   readonly problem: NearbyErrorKind | 'not_found' | RoomEnd | null;
   /** Null until the friend is there. */
   readonly room: RoomView | null;
-  /** The match on screen. While the link is down it is the interrupted one: go by `room.link`, not by `phase`. */
+  /** The match on screen. While the friend is missing it is the interrupted one: go by `room.reachable` and `room.link`, not by `phase`. */
   readonly game: {
     readonly gameId: number;
     readonly phase: Phase;

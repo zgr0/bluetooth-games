@@ -10,7 +10,7 @@ import type { ShellCommand, ShellView } from './shellTypes';
 
 /**
  * In a round, Android's back acts on the second press within this time. And for
- * as long after it has led to the lobby, it does not go on to leave the friend.
+ * as long after a match has given way to the lobby, it does not leave the friend.
  */
 export const BACK_AGAIN_MS = 2000;
 
@@ -51,7 +51,11 @@ export function whatIsShown({ route, view, attempt, result, powerSave }: Shown):
     // In the lobby each of these texts pushes the buttons below it down. The match
     // has no text that does. Its board counts as one thing: whose turn it is must
     // not matter, or a quick answer to the friend's move would be lost.
-    const rest = screen === 'match' ? [panelFor(view, result)] : [room.notice?.kind, powerSave, room.peer?.powerSave];
+    const panel = panelFor(view, result);
+    // The way out of a decided match says one of two things. That another button has
+    // stopped working, or works again, is no reason to hold a tap back.
+    const leaves = panel === 'decided' && friendGone(view);
+    const rest = screen === 'match' ? [panel, leaves] : [room.notice?.kind, powerSave, room.peer?.powerSave];
     return [screen, ...overlay, ...rest].join();
   }
   const page = screen === 'primer' && typeof route !== 'string' ? `${route.primer} ${route.step}` : '';
@@ -71,6 +75,8 @@ export function canRetry(p: ShellView['problem']): boolean {
 export type ShellDeps<C> = {
   /** Views may come before this returns. */
   start(events: { onView(v: ShellView): void }): C;
+  /** The clock that back() is given the time of. */
+  now(): number;
   readonly storage: KeyValue;
   readonly simulated: boolean;
   readonly apiLevel: number;
@@ -117,8 +123,8 @@ export type ShellState = {
   /** Take the problem off the screen. */
   dismiss(): void;
   /**
-   * The screen's own way back, and Android's, which says when it was pressed (any
-   * monotonic ms). False: there is nothing to go back to, so leave the app.
+   * The screen's own way back, and Android's, which says when it was pressed (by
+   * `now()`). False: there is nothing to go back to, so leave the app.
    */
   back(androidAt?: number): boolean;
   /** Simulated: cut the link to the friend, or give it back. */
@@ -131,7 +137,7 @@ const IDLE = { mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: nu
 export function createShellStore<C extends { send(c: ShellCommand): void }>(deps: ShellDeps<C>) {
   const { storage, simulated } = deps;
   let visibleOnce = loadVisibleOnce(storage);
-  /** When Android's back last went from a match to the lobby. */
+  /** When the lobby last took the place of a match, whoever wanted that. */
   let toLobbyAt = -Infinity;
   /** Bluetooth permissions the player has said yes to in this run, in a simulated world. */
   const pretended = new Set<string>();
@@ -305,16 +311,10 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
             }
             set({ leaveAskedAt: null });
             // Without the friend nobody could go to the lobby, and the room ignores it.
-            if (friendGone(view)) {
-              send('leave');
-              break;
-            }
-            // The button's lobby holds nothing up, whatever was pressed before.
-            toLobbyAt = androidAt ?? -Infinity;
-            send('to_lobby');
+            send(friendGone(view) ? 'leave' : 'to_lobby');
             break;
           case 'lobby':
-            // Pressed twice to be quick, or once too often: it was about the match.
+            // Pressed twice to be quick, or just as the friend left: it was about the match.
             if (androidAt !== undefined && androidAt - toLobbyAt < BACK_AGAIN_MS) break;
             send('leave');
             break;
@@ -366,6 +366,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, result: null, route: 'join' });
       return useShell.setState({ view, result: null });
     }
+    if (screenFor('home', before) === 'match' && view.room.stage === 'lobby') toLobbyAt = deps.now();
     steps++; // whatever the player was on the way to
     const now = resultAfter(result, before, view);
     // The question is about the round, so it goes with it.

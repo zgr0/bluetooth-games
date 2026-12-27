@@ -5,20 +5,25 @@ import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
 import type { TttView } from '../../games/tictactoe/tictactoe';
 import { formatQr, type JoinTicket } from '../../protocol/joinTicket';
+import { createFakeWorld } from '../../transport/fake/FakeNearby';
+import { Xorshift32 } from '../../transport/fake/prng';
+import { VirtualScheduler } from '../../transport/fake/scheduler';
+import { createPacer } from '../demo/localPhones';
 import type { Cue } from '../feedback/cues';
 import type { Answer } from '../permissions/plan';
 import { NO_FINGER } from '../pong/field';
 import { loadSettings, type KeyValue, type Settings } from '../settings/settings';
 import { BACK_AGAIN_MS, canRetry, createShellStore, screenFor, type Route, type Screen } from '../shell/createShellStore';
+import { friendGone } from '../shell/roomShown';
 import { ShellHost } from '../shell/shellHost';
-import type { ShellCommand, ShellView } from '../shell/shellTypes';
+import type { ShellCommand, ShellView, ShellWorld } from '../shell/shellTypes';
 import { createSimulatedWorld, FRIEND_NICKNAME } from '../shell/simulatedFriend';
 
 const IDLE: ShellView = {
   mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null, simulated: false,
 };
 const LOBBY: RoomView = {
-  stage: 'lobby', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const inRoom = (r: Partial<RoomView> = {}): ShellView => ({ ...IDLE, mode: 'room', room: { ...LOBBY, ...r } });
@@ -78,6 +83,8 @@ function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<strin
     request: null as ((list: readonly string[]) => Promise<readonly Answer[]>) | null,
     /** Answer a command as ShellHost does, and as late as from another thread. */
     obeys: false,
+    /** What the clock says, in ms. */
+    clock: 0,
   };
   const MODES: Partial<Record<ShellCommand['type'], ShellView['mode']>> = { stop: 'idle', host: 'hosting', scan: 'scanning', join: 'joining' };
   const obey = (c: ShellCommand) => {
@@ -95,6 +102,7 @@ function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<strin
         },
       };
     },
+    now: () => p.clock,
     storage: kv,
     simulated: o.simulated ?? false,
     apiLevel: o.apiLevel ?? 34,
@@ -396,57 +404,71 @@ describe('leaving a room', () => {
     expect(p.do().leaveAskedAt).toBeNull();
   });
 
-  // Why the match has ended says who is still there, and it says so before the stage or the link does.
+  // The match dies at once, but it stays on screen until the next one: it does not say who is there.
   const ended = (reason: EndReason): ShellView['game'] => ({ ...PLAYING, phase: { kind: 'ended', reason } });
-  it.each<[string, EndReason, string]>([
-    ['the socket has dropped', { kind: 'session', failure: { kind: 'peer_timeout' } }, 'leave'],
-    ['nothing can be sent any more', { kind: 'send_failed' }, 'leave'],
-    ['we have just left the match', { kind: 'left' }, 'to_lobby'],
-    ['the friend has just left the match', { kind: 'peer_left' }, 'to_lobby'],
-    ['the phones disagree', { kind: 'desync', tick: 9 }, 'to_lobby'],
-    ['the games differ', { kind: 'game_mismatch' }, 'to_lobby'],
-  ])('the button when %s and the room has not said so yet', (_, reason, command) => {
+  const DROPPED: EndReason = { kind: 'session', failure: { kind: 'peer_timeout' } };
+  it.each<[string, EndReason, boolean, string]>([
+    ['the socket has dropped', DROPPED, false, 'leave'],
+    ['nothing can be sent any more', { kind: 'send_failed' }, false, 'leave'],
+    ['the friend is back, and the next match on its way', DROPPED, true, 'to_lobby'],
+    ['we have just left the match', { kind: 'left' }, true, 'to_lobby'],
+    ['the friend has just left the match', { kind: 'peer_left' }, true, 'to_lobby'],
+    ['the phones disagree', { kind: 'desync', tick: 9 }, true, 'to_lobby'],
+    ['the games differ', { kind: 'game_mismatch' }, true, 'to_lobby'],
+  ])('the button when %s', (_, reason, reachable, command) => {
     for (const stage of ['match', 'series_over'] as const) {
       const p = phone();
-      p.show(match({ stage }, ended(reason)));
+      p.show(match({ stage, reachable }, ended(reason)));
       p.do().back();
       expect(p.commands()).toEqual([command]);
     }
   });
 
-  describe("after Android's back to the lobby", () => {
+  it('the button at the end of a match that came back without a board, the socket gone again', () => {
+    const p = phone();
+    p.show(match({ stage: 'series_over', reachable: false }, null));
+    p.do().back();
+    expect(p.commands()).toEqual(['leave']);
+  });
+
+  describe.each([
+    ["Android's back", (p: ReturnType<typeof phone>) => p.do().back(900), ['to_lobby']],
+    ['the button', (p: ReturnType<typeof phone>) => p.do().back(), ['to_lobby']],
+    ['the friend', () => {}, []],
+  ] as const)('once %s has led from a match to the lobby', (_, cause, sent) => {
     const toLobby = () => {
       const p = phone();
       p.show(match({}, OVER));
-      p.do().back(1000);
-      p.show(inRoom());
-      expect(p.commands()).toEqual(['to_lobby']);
+      cause(p);
+      p.clock = 1000;
+      p.show(inRoom({ notice: { kind: 'peer_left_match' } }));
       return p;
     };
 
-    it('more presses do nothing for 2 s, and do not make it longer', () => {
+    it("Android's back does nothing for 2 s, and neither presses nor news make it longer", () => {
       const p = toLobby();
       expect(p.do().back(1200)).toBe(true);
+      p.clock = 2000;
+      p.show(inRoom({ peer: { nickname: 'Işıl', powerSave: true } }));
       expect(p.do().back(1000 + BACK_AGAIN_MS - 1)).toBe(true);
-      expect(p.commands()).toEqual(['to_lobby']);
+      expect(p.commands()).toEqual(sent);
       p.do().back(1000 + BACK_AGAIN_MS);
-      expect(p.commands()).toEqual(['to_lobby', 'leave']);
+      expect(p.commands()).toEqual([...sent, 'leave']);
     });
 
     it('the button leaves at once', () => {
       const p = toLobby();
       p.do().back();
-      expect(p.commands()).toEqual(['to_lobby', 'leave']);
+      expect(p.commands()).toEqual([...sent, 'leave']);
     });
+  });
 
-    it('it is only about that lobby: the button gets there without holding anything up', () => {
-      const p = phone();
-      p.show(match({}, OVER));
-      p.do().back();
-      p.show(inRoom());
-      p.do().back(1200);
-      expect(p.commands()).toEqual(['to_lobby', 'leave']);
-    });
+  it("Android's back leaves a lobby at once that no match has led to", () => {
+    const p = phone();
+    p.clock = 1000;
+    p.show(inRoom());
+    p.do().back(1100);
+    expect(p.commands()).toEqual(['leave']);
   });
 
   it("in a round Android's back first asks, and acts on a second press within 2 s", () => {
@@ -490,7 +512,6 @@ describe('leaving a room', () => {
   });
 
   it.each([
-    ['in the lobby', inRoom(), 'leave'],
     ['between rounds', match({}, OVER), 'to_lobby'],
     ['at the end of the match', match({ stage: 'series_over' }, OVER), 'to_lobby'],
     ['under the overlay, which has the same button', match({ link: 'reconnecting' }), 'leave'],
@@ -667,11 +688,14 @@ describe('problems', () => {
 });
 
 /** The real shell and the simulated friend, without threads. */
-function simulated() {
+function simulated(world: ShellWorld = createSimulatedWorld(1, 'typical'), arrive: (ticket: JoinTicket) => void = () => {}) {
   let host!: ShellHost;
+  let ms = 0;
+  /** When the lobby last came on screen. */
+  let lobbyAt = 0;
   const { useShell } = createShellStore({
     start: (events) => {
-      host = new ShellHost(createSimulatedWorld(1, 'typical'), {
+      host = new ShellHost(world, {
         now: () => 0,
         readFinger: () => NO_FINGER,
         showFrame: () => {},
@@ -680,6 +704,7 @@ function simulated() {
       });
       return { send: (c: ShellCommand) => host.send(structuredClone(c)) };
     },
+    now: () => ms,
     storage: { get: () => undefined, set: () => {} },
     simulated: true,
     apiLevel: 34,
@@ -691,7 +716,9 @@ function simulated() {
   });
   const s = useShell.getState;
   const at = () => screenFor(s().route, s().view);
-  let ms = 0;
+  useShell.subscribe((now, before) => {
+    if (screenFor(now.route, now.view) === 'lobby' && screenFor(before.route, before.view) !== 'lobby') lobbyAt = ms;
+  });
   const until = (done: () => boolean, max = 10_000) => {
     for (const end = ms + max; ms < end && !done(); ) host.pace((ms += 1000 / 60));
     expect(done()).toBe(true);
@@ -711,6 +738,8 @@ function simulated() {
     if (role === 'join') {
       until(() => s().view.hosts.length > 0);
       s().joinGame(s().view.hosts[0]!.ticket);
+    } else {
+      arrive(s().view.ticket!);
     }
     until(() => at() === 'lobby');
   };
@@ -739,7 +768,7 @@ function simulated() {
       playUntil(() => s().view.room!.stage === 'series_over');
     },
   };
-  return { s, at, until, enter, play, wait, now: () => ms, go: (place: Place) => PLACES[place]() };
+  return { s, at, until, enter, play, wait, now: () => ms, lobbyAt: () => lobbyAt, go: (place: Place) => PLACES[place]() };
 }
 type Place = 'a round' | 'between rounds' | 'the end of the match';
 const EVERYWHERE = (['host', 'join'] as const).flatMap((role) =>
@@ -812,21 +841,139 @@ describe.each(EVERYWHERE)('with the simulated friend: %s, %s', (role, place) => 
     expect(s().view.room).toMatchObject({ stage: 'lobby', link: 'ok', peer: { nickname: FRIEND_NICKNAME } });
   });
 
-  it("Android's back pressed quickly again and again leads to the lobby and no further, until 2 s later", async () => {
-    const { s, at, wait, now } = await there();
-    let sent = 0;
+  it("Android's back pressed quickly again and again leads to the lobby and no further, until 2 s after it has come", async () => {
+    const { s, at, wait, now, lobbyAt } = await there();
     for (let i = 0; i < 4; i++) {
       s().back(now());
-      if (i === (place === 'a round' ? 1 : 0)) sent = now();
       wait(200);
     }
     expect(at()).toBe('lobby');
-    wait(sent + BACK_AGAIN_MS - now() - 50);
+    wait(lobbyAt() + BACK_AGAIN_MS - now() - 50);
     s().back(now());
     wait(100);
     expect(s().view.room).toMatchObject({ stage: 'lobby', link: 'ok' });
     s().back(now());
     wait(100);
     expect(at()).toBe('home');
+  });
+
+  it('a way out pressed at any moment after the friend has come back does not leave it', async () => {
+    for (const android of [false, true]) {
+      for (let after = 0; after <= 400; after += 50) {
+        const { s, at, until, wait, now } = await there();
+        s().cutLink();
+        wait(700);
+        expect(friendGone(s().view)).toBe(true);
+        s().cutLink();
+        until(() => s().view.room!.reachable);
+        wait(after);
+        s().back(android ? now() : undefined);
+        // Only a round asks first, and the next one may just have begun.
+        if (s().leaveAskedAt !== null) s().back(now());
+        until(() => at() === 'lobby', 500);
+        wait(2000);
+        expect(s().view.room, `${after} ms`).toMatchObject({ stage: 'lobby', link: 'ok', reachable: true, peer: { nickname: FRIEND_NICKNAME } });
+      }
+    }
+  });
+});
+
+describe.each(['host', 'join'] as const)('with the simulated friend: %s, a decided series that has come back without its match', (role) => {
+  const there = async () => {
+    const x = simulated();
+    await x.enter(role);
+    x.go('the end of the match');
+    x.s().cutLink();
+    x.wait(700);
+    x.s().cutLink();
+    x.until(() => x.s().view.room!.reachable);
+    x.wait(500);
+    expect(x.s().view).toMatchObject({ game: null, room: { stage: 'series_over', link: 'ok', reachable: true } });
+    return x;
+  };
+
+  it.each([50, 300, 1500])('the button leaves %i ms after the link has dropped again', async (ms) => {
+    const { s, at, until, wait } = await there();
+    s().cutLink();
+    wait(ms);
+    expect(s().view).toMatchObject({ game: null, room: { stage: 'series_over', link: 'ok', reachable: false } });
+    s().back();
+    until(() => at() === 'home', 100);
+  });
+
+  it('two taps on the button lead to the lobby, with the friend still there', async () => {
+    const { s, at, until, wait } = await there();
+    s().back();
+    expect(at()).toBe('lobby'); // no match has to be told, so it is there at once, and PressGuard holds back the second tap
+    wait(2000);
+    until(() => at() === 'lobby');
+    expect(s().view.room).toMatchObject({ link: 'ok', reachable: true });
+  });
+});
+
+it('with the simulated friend: in the lobby, the choice and Start go off with the socket and come back with the friend', async () => {
+  const { s, at, until, wait, enter } = simulated();
+  await enter('host');
+  expect(friendGone(s().view)).toBe(false);
+  wait(500); // cut any sooner, the friend has not joined yet, and has to find us all over again
+  s().cutLink();
+  wait(50);
+  expect([s().view.room!.link, friendGone(s().view)]).toEqual(['ok', true]);
+  const { pick } = s().view.room!;
+  s().send({ type: 'pick', gameId: pick.gameId, bestOf: 5 });
+  s().send({ type: 'start' });
+  expect(s().view.room!.pick).toEqual(pick);
+  s().cutLink();
+  until(() => !friendGone(s().view));
+  s().send({ type: 'pick', gameId: pick.gameId, bestOf: 5 });
+  expect(s().view.room!.pick).toEqual({ ...pick, bestOf: 5 });
+  s().send({ type: 'start' });
+  until(() => at() === 'match', 1000);
+});
+
+/** The real shell on two phones. The friend is played by the test, because the simulated one never goes back to the lobby. */
+function withPerson(role: 'host' | 'join') {
+  const sched = new VirtualScheduler();
+  const world = createFakeWorld({ scheduler: sched, seed: 1, options: 'typical' });
+  const on = (name: string, address: string, clientId: number, pace: (ms: number) => void): ShellWorld => {
+    const rng = new Xorshift32(clientId);
+    return { nearby: world.phone(name, address), timer: sched, entropy: () => rng.nextU32(), clientId, simulated: true, pace };
+  };
+  const friend = new ShellHost(on('Friend', '00:02', 2, () => {}), {
+    now: () => 0, readFinger: () => NO_FINGER, showFrame: () => {}, onView: () => {}, onLog: () => {},
+  });
+  if (role === 'join') friend.send({ type: 'host' });
+  const x = simulated(on('This phone', '00:01', 1, createPacer(sched)), (ticket) => friend.send({ type: 'join', ticket }));
+  return { ...x, friend };
+}
+
+describe.each(['host', 'join'] as const)('with a person at the other phone: %s', (role) => {
+  const left = async () => {
+    const x = withPerson(role);
+    await x.enter(role);
+    if (role === 'join') x.friend.send({ type: 'start' });
+    x.play();
+    x.friend.send({ type: 'to_lobby' });
+    x.until(() => x.at() === 'lobby', 1000);
+    expect(x.s().view.room!.notice).toEqual({ kind: 'peer_left_match' });
+    return x;
+  };
+
+  it("Android's back that was meant for the match does not leave a friend who has just gone to the lobby", async () => {
+    const { s, at, wait, now, lobbyAt } = await left();
+    s().back(now());
+    wait(lobbyAt() + BACK_AGAIN_MS - now() - 50);
+    s().back(now());
+    wait(100);
+    expect(s().view.room).toMatchObject({ stage: 'lobby', link: 'ok', reachable: true });
+    s().back(now());
+    wait(100);
+    expect(at()).toBe('home');
+  });
+
+  it('the button does, at once', async () => {
+    const { s, at, until } = await left();
+    s().back();
+    until(() => at() === 'home', 100);
   });
 });
