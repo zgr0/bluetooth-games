@@ -309,6 +309,114 @@ describe('Room: where both land', () => {
     expect(wins(p)).toEqual([[2, 1], [2, 1]]);
   });
 
+  it("a loss that one phone notices 2 s after the other, around the end of a round: the host's score, once", () => {
+    let differed = 0;
+    for (const bestOf of [1, 3] as const) {
+      for (const first of PHONES) {
+        for (const mover of PHONES) {
+          // `at`: when the first phone loses the link, from the deciding move on.
+          for (let at = -60; at <= 100; at += 10) {
+            const name = `best of ${bestOf}, phone ${first} first, phone ${mover} moves, ${at} ms`;
+            const p = inMatch({ seed: 200 + at }, bestOf);
+            const ends = [p.link.a, p.link.b] as const; // host, guest
+            const moveAt = p.sched.now() + 300;
+            p.sched.schedule(moveAt, () => {
+              const m = p.rooms[mover].match()!;
+              if (m.kind === 'turns') m.ctl.submit(mover + 1);
+            });
+            p.sched.schedule(moveAt + at, () => ends[first].abort());
+            p.sched.schedule(moveAt + at + 2000, () => ends[1 - first]!.abort());
+            p.run(300 + at + 2000);
+            const [host, guest] = wins(p);
+            if (host![mover] !== guest![mover]) differed++;
+            together(p);
+            expect(wins(p), name).toEqual([host, host]);
+            const over = bestOf === 1 && host![mover] === 1;
+            expect(p.stages(), name).toEqual(over ? ['series_over', 'series_over'] : ['match', 'match']);
+            if (over) continue;
+            // It still counts from there, one round at a time.
+            p.playRound(mover);
+            expect(wins(p).map((w) => w[mover]), name).toEqual([host![mover]! + 1, host![mover]! + 1]);
+          }
+        }
+      }
+    }
+    expect(differed).toBeGreaterThan(20);
+  });
+
+  it("a realtime round ends around the cut, seen by one phone only: the host's score, once", () => {
+    const play = (seed: number, bestOf: 1 | 3) => {
+      const p = inMatch({ options: 'typical', seed, games: [movers({ goal: 1 })] }, bestOf);
+      const bots = PHONES.map((i) => holdBot(seed * 10 + i));
+      const total = (r: Room) => r.view().series.wins[0] + r.view().series.wins[1];
+      /** Plays on, 1 ms at a time, until `done`. */
+      const until = (done: () => boolean) => {
+        const end = p.sched.now() + 60_000;
+        while (!done() && p.sched.now() < end) {
+          if (p.sched.now() % 20 === 0) {
+            p.rooms.forEach((r, i) => {
+              const m = r.match();
+              if (m?.kind === 'realtime') m.ctl.setInput(bots[i]!());
+            });
+          }
+          p.run(1);
+        }
+        expect(done()).toBe(true);
+      };
+      return { p, total, until };
+    };
+    const only = { host: 0, guest: 0 };
+    for (let seed = 1; seed <= 12; seed++) {
+      const bestOf = seed % 2 === 0 ? 1 : 3;
+      // The same seed plays the same round, so a first run tells when each phone sees it end.
+      const probe = play(seed, bestOf);
+      const seen = PHONES.map((i) => {
+        let at = -1;
+        probe.p.rooms[i].onChange(() => {
+          if (at < 0 && probe.total(probe.p.rooms[i]) === 1) at = probe.p.sched.now();
+        });
+        return () => at;
+      });
+      probe.until(() => seen.every((at) => at() >= 0));
+      const [from, to] = [Math.min(...seen.map((at) => at())), Math.max(...seen.map((at) => at()))];
+      for (const cutAt of [from - 40, from - 1, from, Math.floor((from + to) / 2), to, to + 40]) {
+        const name = `seed ${seed}, cut at ${cutAt}, ends seen at ${seen.map((at) => at())}`;
+        const { p, total, until } = play(seed, bestOf);
+        until(() => p.sched.now() >= cutAt);
+        p.link.cut();
+        p.run(300);
+        const [host, guest] = p.rooms.map(total);
+        const kept = p.host.view().series.wins;
+        if (host! > guest!) only.host++;
+        if (guest! > host!) only.guest++;
+        p.link.restore();
+        together(p);
+        expect(wins(p), name).toEqual([kept, kept]);
+        const stage = bestOf === 1 && host === 1 ? 'series_over' : 'match';
+        expect(p.stages(), name).toEqual([stage, stage]);
+      }
+    }
+    expect(only.host).toBeGreaterThan(5);
+    expect(only.guest).toBeGreaterThan(5);
+  });
+
+  it('a series_over that loses its match in a reconnect fires onChange, although the view says the same', () => {
+    const p = seriesOver();
+    const views = p.rooms.map((r) => r.view());
+    const seen = p.rooms.map((r) => {
+      const matches: unknown[] = [];
+      expect(r.match()).not.toBeNull();
+      r.onChange(() => matches.push(r.match()));
+      return matches;
+    });
+    cutFor(p, 200); // too short for `link` to change
+    p.rooms.forEach((r, i) => {
+      expect(seen[i]).toEqual([null]);
+      expect(r.view()).toEqual(views[i]);
+      expect(r.view()).not.toBe(views[i]);
+    });
+  });
+
   it('a decided series without a controller: rematch, asked for by either phone first', () => {
     for (const first of PHONES) {
       const p = decidedByHost();
@@ -651,6 +759,7 @@ describe('Room: when to dial', () => {
     const { log, watch } = airLog();
     const p = inMatch({ guestConnector: watch });
     log.now = () => p.sched.now();
+    p.run(REDIAL_MS); // a younger session would have to wait for its turn
     log.opened.length = 0;
     const from = p.sched.now();
     p.link.cut();
@@ -687,6 +796,7 @@ describe('Room: when to dial', () => {
     const { log, watch } = airLog();
     const p = inMatch({ guestConnector: watch });
     log.now = () => p.sched.now();
+    p.run(REDIAL_MS); // so that the first redial comes at once
     linkDown(p);
     p.link.restore();
     p.run(REDIAL_MS + 10);
@@ -698,6 +808,29 @@ describe('Room: when to dial', () => {
     p.link.cut();
     p.run(2000);
     expect(log.opened[n]! - last).toBeGreaterThanOrEqual(REDIAL_MS);
+  });
+
+  it('a link that keeps dropping right after the hello is not dialled more than once per REDIAL_MS', () => {
+    const { log, watch } = airLog();
+    const p = inMatch({ guestConnector: watch });
+    log.now = () => p.sched.now();
+    const from = p.sched.now();
+    let flaps = 0;
+    while (p.sched.now() - from < 20_000) {
+      const old = p.guest.match();
+      p.link.cut();
+      p.run(20);
+      p.link.restore();
+      flaps++;
+      // Back in a new match: the hello was accepted, on a session that is still young.
+      expect(p.runUntil(() => p.guest.match() !== old, 3000)).toBe(true);
+    }
+    expect(flaps).toBeGreaterThan(10);
+    const gaps = log.opened.slice(1).map((t, i) => t - log.opened[i]!);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(REDIAL_MS);
+    expect(log.opened.length).toBeLessThanOrEqual(22);
+    expect(p.stages()).toEqual(['match', 'match']);
+    together(p);
   });
 
   it('a dial that is still running is left alone', () => {

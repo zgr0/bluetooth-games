@@ -78,7 +78,6 @@ export class RoomLink {
   /** Whoever is at the other end has proved to be the friend. */
   accept(): void {
     this.accepted = true;
-    this.paced = false; // when this session dies, the next one opens at once
   }
 
   /** Ms since the friend was last heard, across sessions. */
@@ -88,8 +87,11 @@ export class RoomLink {
   }
 
   /**
-   * The guest dials, at most once per REDIAL_MS. The host listens again as soon
-   * as a caller is gone, but waits as well if listening itself does not work.
+   * The guest dials, at most once per REDIAL_MS, also when the friend was there
+   * for a moment: a link that comes and goes must not keep the radio busy. A
+   * session that has lasted longer is followed by a dial at once. The host
+   * listens again as soon as a caller is gone, but waits as well if listening
+   * itself does not work.
    */
   openWhenDue(): void {
     if (this.disposed || this.session_ !== null) return;
