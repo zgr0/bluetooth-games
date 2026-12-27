@@ -321,6 +321,64 @@ describe('ProtocolSession refusal and failure', () => {
     expect(b.state()).toBe('failed');
   });
 
+  it('silentMs grows while the peer is quiet and freezes when the session fails', () => {
+    const { a, run, link } = pair({ options: 'typical' });
+    run(1000);
+    link.setOptions({ dropRate: 1 });
+    let inCallback = -1;
+    a.onFailed(() => (inCallback = a.silentMs()));
+    run(2100);
+    expect(a.silentMs()).toBeGreaterThanOrEqual(2000);
+    expect(a.silentMs()).toBeLessThanOrEqual(2200);
+    run(2000);
+    expect(a.failure()?.kind).toBe('peer_timeout');
+    const frozen = a.silentMs();
+    expect(frozen).toBeGreaterThanOrEqual(3000);
+    expect(frozen).toBeLessThanOrEqual(3100);
+    expect(inCallback).toBe(frozen);
+    run(1000);
+    a.close();
+    expect(a.silentMs()).toBe(frozen);
+  });
+
+  it('silentMs on a dropped socket is only the gap since the last frame', () => {
+    const { a, run, link, sched } = pair();
+    run(1000);
+    let inCallback = -1;
+    a.onFailed(() => (inCallback = a.silentMs()));
+    link.cut();
+    sched.advanceBy(100);
+    expect(a.failure()?.kind).toBe('link_lost');
+    expect(inCallback).toBeGreaterThanOrEqual(0);
+    expect(inCallback).toBeLessThanOrEqual(34);
+    run(1000);
+    expect(a.silentMs()).toBe(inCallback);
+  });
+
+  it('silentMs stops growing after a deliberate close()', () => {
+    const { a, run, link } = pair();
+    run(1000);
+    link.setOptions({ dropRate: 1 });
+    run(500);
+    const atClose = a.silentMs();
+    // Under 500: frames already in the air when the drop starts still arrive.
+    expect(atClose).toBeGreaterThanOrEqual(450);
+    expect(atClose).toBeLessThanOrEqual(520);
+    a.close();
+    run(1000);
+    expect(a.silentMs()).toBe(atClose);
+  });
+
+  it('silentMs is 0 for a session that was never established', () => {
+    const { a, run } = pair({ startB: false });
+    expect(a.silentMs()).toBe(0);
+    run(1000);
+    expect(a.silentMs()).toBe(0);
+    run(5000);
+    expect(a.failure()?.kind).toBe('handshake_timeout');
+    expect(a.silentMs()).toBe(0);
+  });
+
   it('write_stalled when a write never completes', () => {
     const { run, link, failures } = pair();
     run(1000);

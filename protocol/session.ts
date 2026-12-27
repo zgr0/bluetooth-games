@@ -144,6 +144,8 @@ export class ProtocolSession {
   private gameLen = -1;
   private closeAt = -1;
   private lastRxAt = 0;
+  /** silentMs() as it was when the session ended. */
+  private silentAtEnd = 0;
   private writeBusySince = -1;
 
   private readonly st_: SessionStats = {
@@ -210,6 +212,7 @@ export class ProtocolSession {
       return;
     }
     if (this.st === 'closed') return;
+    this.silentAtEnd = this.silentMs();
     this.st = 'closed';
     this.teardown();
   }
@@ -220,6 +223,15 @@ export class ProtocolSession {
 
   failure(): SessionFailure | null {
     return this.fail;
+  }
+
+  /**
+   * Ms since the last valid frame from an established peer; 0 before that.
+   * Stops growing when the session ends, so it still says when contact was
+   * really lost.
+   */
+  silentMs(): number {
+    return this.st === 'established' ? this.clock.now() - this.lastRxAt : this.silentAtEnd;
   }
 
   role(): Role | null {
@@ -482,6 +494,8 @@ export class ProtocolSession {
 
   /** Callers only reach this while handshaking/established, so it runs once. */
   private failWith(f: SessionFailure): void {
+    // Before the state changes, and before onFailed listeners ask for it.
+    this.silentAtEnd = this.silentMs();
     this.st = 'failed';
     this.fail = f;
     for (const cb of this.failedListeners) cb(f);
