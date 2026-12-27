@@ -66,7 +66,31 @@ export function describeRoomEnd(e: RoomEnd, s: Strings): EndMessage {
     case 'refused':
       return describeRefusal(e.reason, s);
     case 'session':
-      return describeFailure(e.failure, s);
+      return describeRoomFailure(e.failure, s);
+  }
+}
+
+/**
+ * A room outlives a lost link, except while the guest is still connecting.
+ * There a lost link means that the friend was not reached: "Connection lost,
+ * reconnect" would be about a connection the player never had.
+ */
+function describeRoomFailure(f: SessionFailure, s: Strings): EndMessage {
+  switch (f.kind) {
+    case 'link_lost':
+    case 'peer_timeout':
+    case 'peer_unresponsive':
+    case 'write_stalled':
+      return s.ends.noAnswer;
+    case 'version_mismatch':
+    case 'role_conflict':
+    case 'seed_mismatch':
+    case 'not_a_peer':
+    case 'rejected':
+    case 'protocol_error':
+    case 'handshake_timeout':
+    case 'connect_failed':
+      return describeFailure(f, s);
   }
 }
 

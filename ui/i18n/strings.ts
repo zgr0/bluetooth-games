@@ -13,6 +13,7 @@ import type { BestOf } from '../../framework/room/series';
  * - One word per thing. Round: "el". Match, which is the whole best-of-N: "maç".
  *   Host: "oyun kurmak". Join: "katılmak". Rematch: "rövanş". Lobby: "lobi".
  *   The code never says "series" to the player.
+ * - Turkish says "sen". The plural is only for both players together.
  * - Say what to do next, and never whose fault it is.
  */
 
@@ -56,7 +57,7 @@ const en = {
       },
       open_settings: {
         title: 'Connect your phones',
-        body: 'Turn on the “Nearby devices” permission in Settings, then come back here.',
+        body: 'In Settings, open Permissions and turn on “Nearby devices”, then come back here.',
         button: 'Open settings',
       },
     },
@@ -81,7 +82,7 @@ const en = {
       },
       open_settings: {
         title: 'Scan the QR code',
-        body: 'Turn on the camera permission in Settings, or go back and pick your friend from the list.',
+        body: 'In Settings, open Permissions and turn on the camera. Or go back and pick your friend from the list.',
         button: 'Open settings',
       },
     },
@@ -115,11 +116,15 @@ const en = {
   start: 'Start',
   powerSaveMine: 'Battery saver is on. Games may lag on this phone.',
   powerSavePeer: (name: string) => `Battery saver is on on ${name}'s phone. Games may lag.`,
-  /** By RoomNotice kind. Both players read them, and only the host can start a match. */
+  /**
+   * By RoomNotice kind. Both players read them, and only the host can start a
+   * match. `peer_left_match` also comes after a finished match, when the friend
+   * turns down a rematch. `match_failed` only comes from a desync.
+   */
   notices: {
-    peer_left_match: "Your friend left the match. You're both back in the lobby.",
+    peer_left_match: "Your friend went back to the lobby, so you're both here.",
     game_mismatch: 'Your phones have different versions of this game. Try another game, or update the app on both phones.',
-    match_failed: 'Something went wrong and the match stopped. You can go on with a new one.',
+    match_failed: 'The match went differently on the two phones, so it was stopped. The two of you can go on with a new one.',
   } satisfies Record<RoomNotice['kind'], string>,
 
   // --- match ---
@@ -255,7 +260,7 @@ const tr: Strings = {
       },
       open_settings: {
         title: 'Telefonları bağlayalım',
-        body: 'Ayarlardan “Yakındaki cihazlar” iznini aç, sonra buraya dön.',
+        body: 'Ayarlarda İzinler bölümünden “Yakındaki cihazlar” iznini aç, sonra buraya dön.',
         button: 'Ayarları aç',
       },
     },
@@ -274,12 +279,12 @@ const tr: Strings = {
       },
       denied: {
         title: 'QR kodunu okut',
-        body: 'Kodu okutmak için kamera gerekiyor. İstersen geri dönüp arkadaşını listeden de seçebilirsin.',
+        body: 'Kodu okutmak için kamera gerekiyor. İstersen geri dönüp arkadaşını listeden seçebilirsin.',
         button: 'İzin ver',
       },
       open_settings: {
         title: 'QR kodunu okut',
-        body: 'Ayarlardan kamera iznini aç ya da geri dönüp arkadaşını listeden seç.',
+        body: 'Ayarlarda İzinler bölümünden kamera iznini aç ya da geri dönüp arkadaşını listeden seç.',
         button: 'Ayarları aç',
       },
     },
@@ -288,7 +293,7 @@ const tr: Strings = {
   // --- hosting ---
   gameCode: 'Oyun kodu',
   qrHint: 'Arkadaşın bu QR kodunu okutabilir ya da seni listeden seçebilir.',
-  notVisible: 'Arkadaşının telefonu şu an bu telefonu bulamıyor.',
+  notVisible: 'Bu telefon şu an arkadaşına görünmüyor.',
   makeVisible: 'Görünür yap',
 
   // --- joining ---
@@ -307,15 +312,15 @@ const tr: Strings = {
   whichGame: 'Hangi oyun?',
   gameNames: { 1: 'XOX', 2: 'Pong' },
   howManyRounds: 'Kaç el?',
-  bestOf: { 1: 'Tek el', 3: "3'te 2", 5: "5'te 3" },
+  bestOf: { 1: 'Tek el', 3: '2 el alan kazanır', 5: '3 el alan kazanır' },
   isChoosing: (name) => `${name} seçim yapıyor…`,
   start: 'Başla',
   powerSaveMine: 'Pil tasarrufu açık. Oyun bu telefonda takılabilir.',
   powerSavePeer: (name) => `${name} pil tasarrufu kullanıyor. Oyun takılabilir.`,
   notices: {
-    peer_left_match: 'Arkadaşın maçtan ayrıldı. İkiniz de lobidesiniz.',
+    peer_left_match: 'Arkadaşın lobiye döndü. İkiniz de lobidesiniz.',
     game_mismatch: 'Bu oyunun sürümü iki telefonda farklı. Başka bir oyun dene ya da uygulamayı iki telefonda da güncelle.',
-    match_failed: 'Bir sorun çıktı ve maç durdu. Yeni bir maçla devam edebilirsin.',
+    match_failed: 'Oyun iki telefonda farklı ilerlediği için maç durdu. Yeni bir maçla devam edebilirsiniz.',
   },
 
   // --- match ---
@@ -331,7 +336,7 @@ const tr: Strings = {
 
   // --- between rounds and after the match ---
   score: 'Skor',
-  nextRoundIn: (seconds) => `Sonraki ele ${seconds} saniye`,
+  nextRoundIn: (seconds) => `Sonraki ele ${seconds} saniye kaldı`,
   nextRound: 'Sonraki el',
   matchWon: 'Maçı kazandın!',
   matchLost: 'Maçı arkadaşın kazandı',
@@ -353,13 +358,13 @@ const tr: Strings = {
   // --- why it ended; lobbyMessages.ts picks one ---
   ends: {
     left: { title: 'Oyundan ayrıldın', body: 'Bağlantı kapatıldı.' },
-    peerLeft: { title: 'Arkadaşın ayrıldı', body: 'Oyunu bitirdi.' },
+    peerLeft: { title: 'Arkadaşın ayrıldı', body: 'Oyundan çıktı.' },
     gameMismatch: {
       title: 'Oyun sürümleri farklı',
       body: 'Bu oyunun sürümü iki telefonda farklı. Uygulamayı iki telefonda da güncelleyip tekrar dene.',
     },
     desync: {
-      title: 'Telefonlar uyuşmadı',
+      title: 'Oyunun senkronu bozuldu',
       body: 'Oyun iki telefonda farklı ilerlediği için durduruldu. Devam etmek için yeni bir oyun başlat.',
     },
     badMessage: {
@@ -373,7 +378,7 @@ const tr: Strings = {
     },
     updateTheirs: {
       title: 'Güncelleme gerekiyor',
-      body: 'Arkadaşındaki uygulama eski bir sürüm. Ona güncellemesini söyle, sonra yeniden bağlan.',
+      body: 'Arkadaşının uygulaması güncel değil. Güncellemesini söyle, sonra yeniden bağlan.',
     },
     bothHost: { title: 'Bağlanılamadı', body: 'İki telefon da oyun kurmaya çalıştı. Biriniz kursun, diğeriniz katılsın.' },
     incompatible: {
@@ -396,15 +401,15 @@ const tr: Strings = {
   problems: {
     notFound: {
       title: 'Arkadaşın bulunamadı',
-      body: 'Arkadaşının ekranında oyun kodu açık, telefonu da görünür olsun. Telefonları yakın tutup tekrar dene.',
+      body: 'Arkadaşına söyle, oyun kodu ekranda açık kalsın, telefonu da görünür olsun. Telefonları yakın tutup tekrar dene.',
     },
     bluetoothOff: { title: 'Bluetooth kapalı', body: "Bluetooth'u açıp tekrar dene." },
     permissionDenied: {
       title: 'İzin gerekiyor',
-      body: 'Telefonlar bağlanabilsin diye yakındaki cihazlar için izin ver, sonra tekrar dene.',
+      body: 'Telefonlar bağlanabilsin diye yakındaki cihazlara erişim izni ver, sonra tekrar dene.',
     },
     unsupported: {
-      title: 'Bu telefonda olmuyor',
+      title: 'Bu telefon bunu desteklemiyor',
       body: 'Rolleri değişin: oyunu sen kurduysan bu kez arkadaşın kursun, katılmaya çalıştıysan sen kur.',
     },
     advertiseFailed: { title: 'Oyun kurulamadı', body: "Bluetooth'u kapatıp aç, sonra tekrar dene." },
