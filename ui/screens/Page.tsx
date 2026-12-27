@@ -12,6 +12,9 @@ import { ProblemCard } from './ProblemCard';
 export const TOP_BAR = StatusBar.currentHeight ?? 24;
 export const BOTTOM_BAR = 48;
 
+/** The top right corner in a room, kept free for the badge of a simulated friend. */
+export const CORNER_W = 92;
+
 /** Largest text needs no more magnifying, and at twice its size one word would not fit the screen. */
 export const DISPLAY_MAX_SCALE = 1.2;
 

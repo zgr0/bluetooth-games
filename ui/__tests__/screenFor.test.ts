@@ -7,7 +7,7 @@ import type { Cue } from '../feedback/cues';
 import type { Answer } from '../permissions/plan';
 import { NO_FINGER } from '../pong/field';
 import { loadSettings, type KeyValue, type Settings } from '../settings/settings';
-import { canRetry, createShellStore, screenFor, type Route, type Screen } from '../shell/createShellStore';
+import { BACK_AGAIN_MS, canRetry, createShellStore, screenFor, type Route, type Screen } from '../shell/createShellStore';
 import { ShellHost } from '../shell/shellHost';
 import type { ShellCommand, ShellView } from '../shell/shellTypes';
 import { createSimulatedWorld, FRIEND_NICKNAME } from '../shell/simulatedFriend';
@@ -369,6 +369,102 @@ describe('joining', () => {
   });
 });
 
+describe('leaving a room', () => {
+  const PLAYING = { gameId: 1, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0] } as const;
+  const OVER = {
+    ...PLAYING,
+    phase: { kind: 'round_over', round: 1, result: { kind: 'draw' }, localRematch: false, peerRematch: false },
+  } as const;
+  const match = (r: Partial<RoomView> = {}, game: ShellView['game'] = PLAYING): ShellView => ({ ...inRoom({ stage: 'match', ...r }), game });
+
+  it.each([
+    ['the lobby', inRoom(), 'leave'],
+    ['the lobby, the friend missing', inRoom({ link: 'reconnecting' }), 'leave'],
+    ['a round', match(), 'to_lobby'],
+    ['between rounds', match({}, OVER), 'to_lobby'],
+    ['the end of the match', match({ stage: 'series_over' }, OVER), 'to_lobby'],
+    ['a round, the friend quiet', match({ link: 'hold_on' }), 'leave'],
+    ['a round, the friend missing', match({ link: 'reconnecting' }), 'leave'],
+    ['a round, given up', match({ link: 'gave_up' }), 'leave'],
+  ] as const)('the button in %s', (_, view, command) => {
+    const p = phone();
+    p.show(view);
+    expect(p.do().back()).toBe(true);
+    expect(p.commands()).toEqual([command]);
+    expect(p.do().leaveAskedAt).toBeNull();
+  });
+
+  it("in a round Android's back first asks, and acts on a second press within 2 s", () => {
+    const p = phone();
+    p.show(match());
+    expect(p.do().back(1000)).toBe(true);
+    expect([p.do().leaveAskedAt, p.commands()]).toEqual([1000, []]);
+    p.do().back(1000 + BACK_AGAIN_MS); // too late, so it asks again
+    expect([p.do().leaveAskedAt, p.commands()]).toEqual([1000 + BACK_AGAIN_MS, []]);
+    p.do().back(1000 + 2 * BACK_AGAIN_MS - 1);
+    expect([p.do().leaveAskedAt, p.commands()]).toEqual([null, ['to_lobby']]);
+    p.do().back(1000 + 2 * BACK_AGAIN_MS); // the room has not answered yet
+    expect(p.commands()).toEqual(['to_lobby']);
+  });
+
+  it('the question goes with the round, or it would come up again in the next match', () => {
+    const p = phone();
+    p.show(match());
+    p.do().back(1000);
+    p.show(match({}, { ...PLAYING, points: [0, 1] }));
+    expect(p.do().leaveAskedAt).toBe(1000);
+    p.show(match({}, OVER));
+    expect(p.do().leaveAskedAt).toBeNull();
+  });
+
+  it('a swipe of the thumb during a short gap must not end it all', () => {
+    const p = phone();
+    p.show(match({ link: 'hold_on' }));
+    p.do().back(1000);
+    expect(p.commands()).toEqual([]);
+    p.do().back(1500);
+    expect(p.commands()).toEqual(['leave']);
+  });
+
+  it('the button needs no second press, also right after a swipe', () => {
+    const p = phone();
+    p.show(match());
+    p.do().back(1000);
+    p.do().back();
+    expect(p.commands()).toEqual(['to_lobby']);
+  });
+
+  it.each([
+    ['in the lobby', inRoom(), 'leave'],
+    ['between rounds', match({}, OVER), 'to_lobby'],
+    ['at the end of the match', match({ stage: 'series_over' }, OVER), 'to_lobby'],
+    ['under the overlay, which has the same button', match({ link: 'reconnecting' }), 'leave'],
+  ] as const)("%s Android's back acts at once", (_, view, command) => {
+    const p = phone();
+    p.show(match());
+    p.show(view);
+    p.do().back(1000);
+    expect(p.commands()).toEqual([command]);
+  });
+});
+
+it('a link cut by hand is given back by a second press, or by leaving the room', () => {
+  const p = phone({ simulated: true });
+  const cuts = () => p.sent.filter((c) => c.type === 'debug_link').map((c) => c.cut);
+  p.show(inRoom());
+  p.do().cutLink();
+  expect(p.do().linkCut).toBe(true);
+  p.do().cutLink();
+  expect([p.do().linkCut, cuts()]).toEqual([false, [true, false]]);
+  p.do().cutLink();
+  p.show(inRoom({ link: 'reconnecting' }));
+  expect(cuts()).toEqual([true, false, true]);
+  p.show(IDLE); // or no friend would ever be found again, with no button to change that
+  expect([p.do().linkCut, cuts()]).toEqual([false, [true, false, true, false]]);
+  p.show(IDLE);
+  expect(cuts()).toHaveLength(4);
+});
+
 describe('problems', () => {
   it('try again repeats what failed', async () => {
     const p = await joining();
@@ -515,7 +611,8 @@ describe('problems', () => {
   });
 });
 
-it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, and home again', async (role) => {
+/** The real shell and the simulated friend, without threads. */
+function simulated() {
   let host!: ShellHost;
   const { useShell } = createShellStore({
     start: (events) => {
@@ -540,24 +637,57 @@ it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, an
   const s = useShell.getState;
   const at = () => screenFor(s().route, s().view);
   let ms = 0;
-  const until = (done: () => boolean) => {
-    for (const end = ms + 10_000; ms < end && !done(); ) host.pace((ms += 1000 / 60));
+  const until = (done: () => boolean, max = 10_000) => {
+    for (const end = ms + max; ms < end && !done(); ) host.pace((ms += 1000 / 60));
     expect(done()).toBe(true);
   };
-  s()[role]();
-  for (let i = 0; i < 3 && at() !== role; i++) {
-    await settle();
-    s().primerButton();
-    await settle();
-  }
-  expect(at()).toBe(role);
-  if (role === 'join') {
-    until(() => s().view.hosts.length > 0);
-    s().joinGame(s().view.hosts[0]!.ticket);
-  }
-  until(() => at() === 'lobby');
+  /** From home to the lobby. */
+  const enter = async (role: 'host' | 'join') => {
+    s()[role]();
+    for (let i = 0; i < 3 && at() !== role; i++) {
+      await settle();
+      s().primerButton();
+      await settle();
+    }
+    expect(at()).toBe(role);
+    if (role === 'join') {
+      until(() => s().view.hosts.length > 0);
+      s().joinGame(s().view.hosts[0]!.ticket);
+    }
+    until(() => at() === 'lobby');
+  };
+  return { s, at, until, enter };
+}
+
+it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, and home again', async (role) => {
+  const { s, at, until, enter } = simulated();
+  await enter(role);
   expect(s().view.room!.peer!.nickname).toBe(FRIEND_NICKNAME);
   s().back();
   until(() => at() === 'home');
   expect(s().view).toMatchObject({ mode: 'idle', problem: null });
+});
+
+it.each(['host', 'join'] as const)('with the simulated friend: %s, out of a round and out of a lost one', async (role) => {
+  const { s, at, until, enter } = simulated();
+  const play = () => {
+    if (role === 'host') s().send({ type: 'start' }); // as a guest the friend starts
+    until(() => at() === 'match' && s().view.game?.phase.kind === 'playing');
+  };
+  for (let i = 0; i < 2; i++) {
+    await enter(role);
+    play();
+    s().back(1000);
+    expect(s().leaveAskedAt).toBe(1000);
+    s().back(1500);
+    until(() => at() === 'lobby');
+    expect(s().view.room!.link).toBe('ok');
+
+    play();
+    s().cutLink();
+    until(() => s().view.room!.link === 'reconnecting');
+    expect([at(), s().result]).toEqual(['match', null]);
+    s().back();
+    until(() => at() === 'home'); // and the second time round the friend can be found again
+  }
 });

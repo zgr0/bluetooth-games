@@ -1,10 +1,15 @@
 import { create } from 'zustand';
 
 import { parseQr, type JoinTicket } from '../../protocol/joinTicket';
+import type { GameResult } from '../../framework/gameModule';
 import { cuesFor, type Cue } from '../feedback/cues';
 import { permissionsFor, primerStep, type Answer, type Need, type PrimerStep } from '../permissions/plan';
 import { loadSettings, loadVisibleOnce, saveSettings, saveVisibleOnce, type KeyValue, type Settings } from '../settings/settings';
+import { isCovered, offersVisible, panelFor, resultAfter, roundRuns } from './roomShown';
 import type { ShellCommand, ShellView } from './shellTypes';
+
+/** In a round, Android's back acts on the second press within this time. */
+export const BACK_AGAIN_MS = 2000;
 
 /** The page before one of Android's own dialogs. `goal` is what the player wants to get to. */
 export type Primer = {
@@ -30,9 +35,22 @@ export function screenFor(route: Route, view: ShellView): Screen {
   }
 }
 
+/** What decides which buttons there are, and where. */
+export type Shown = Pick<ShellState, 'route' | 'view' | 'attempt' | 'result' | 'powerSave'>;
+
 /** For PressGuard: changes when something else comes under the player's finger, and not with every view. */
-export function whatIsShown(route: Route, view: ShellView, attempt: JoinTicket | null): string {
+export function whatIsShown({ route, view, attempt, result, powerSave }: Shown): string {
   const screen = screenFor(route, view);
+  const { room } = view;
+  if (room !== null && (screen === 'lobby' || screen === 'match')) {
+    // The overlay's buttons, or what they had covered.
+    const overlay = [isCovered(room.link) && room.link, offersVisible(view)];
+    // In the lobby each of these texts pushes the buttons below it down. The match
+    // has no text that does. Its board counts as one thing: whose turn it is must
+    // not matter, or a quick answer to the friend's move would be lost.
+    const rest = screen === 'match' ? [panelFor(view, result)] : [room.notice?.kind, powerSave, room.peer?.powerSave];
+    return [screen, ...overlay, ...rest].join();
+  }
   const page = screen === 'primer' && typeof route !== 'string' ? `${route.primer} ${route.step}` : '';
   const searching = screen === 'join' && attempt !== null;
   return [screen, page, searching, view.problem !== null].join();
@@ -66,6 +84,14 @@ export type ShellState = {
   readonly route: Route;
   /** The game we are joining, or have failed to join. Null while there is only the list. */
   readonly attempt: JoinTicket | null;
+  /** Of the round on screen, null while it runs. Outlives the round's session. */
+  readonly result: GameResult | null;
+  /** Whether this phone's battery saver is on. */
+  readonly powerSave: boolean;
+  /** When Android's back was pressed in a round, if that has not led to anything yet. */
+  readonly leaveAskedAt: number | null;
+  /** Simulated: the player has cut the link to the friend. */
+  readonly linkCut: boolean;
   /** False on phones that would need the location permission to search. */
   readonly canJoin: boolean;
 
@@ -87,8 +113,13 @@ export type ShellState = {
   retry(): void;
   /** Take the problem off the screen. */
   dismiss(): void;
-  /** The screen's own back button and Android's. False: there is nothing to go back to, so leave the app. */
-  back(): boolean;
+  /**
+   * The screen's own way back, and Android's, which says when it was pressed (any
+   * monotonic ms). False: there is nothing to go back to, so leave the app.
+   */
+  back(androidAt?: number): boolean;
+  /** Simulated: cut the link to the friend, or give it back. */
+  cutLink(): void;
 };
 
 const IDLE = { mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null } as const;
@@ -96,7 +127,6 @@ const IDLE = { mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: nu
 /** Everything between the screens and the shell. Also starts the shell, which then lives as long as the app. */
 export function createShellStore<C extends { send(c: ShellCommand): void }>(deps: ShellDeps<C>) {
   const { storage, simulated } = deps;
-  let powerSave = false;
   let visibleOnce = loadVisibleOnce(storage);
   /** Bluetooth permissions the player has said yes to in this run, in a simulated world. */
   const pretended = new Set<string>();
@@ -112,7 +142,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
   const isReal = (goal: Need) => !simulated || goal === 'camera';
 
   const useShell = create<ShellState>()((set, get) => {
-    const send = (type: 'host' | 'scan' | 'stop' | 'leave') => client.send({ type });
+    const send = (type: 'host' | 'scan' | 'stop' | 'leave' | 'to_lobby') => client.send({ type });
 
     const go = (route: Route, attempt: JoinTicket | null = null) => {
       steps++;
@@ -168,6 +198,10 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       settings: loadSettings(storage),
       route: 'home',
       attempt: null,
+      result: null,
+      powerSave: false,
+      leaveAskedAt: null,
+      linkCut: false,
       canJoin: permissionsFor('join', deps.apiLevel).supported,
 
       change(patch) {
@@ -179,8 +213,8 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
         if (settings.nickname !== before.nickname) sendProfile();
       },
       setPowerSave(on) {
-        if (on === powerSave) return;
-        powerSave = on;
+        if (on === get().powerSave) return;
+        set({ powerSave: on });
         sendProfile();
       },
       send: (c) => client.send(c),
@@ -253,13 +287,22 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
         else send('stop');
       },
 
-      back() {
-        const { route, attempt, view } = get();
+      back(androidAt) {
+        const { route, attempt, view, result, leaveAskedAt } = get();
         switch (screenFor(route, view)) {
           case 'home':
             return false;
-          case 'lobby':
           case 'match':
+            // A paddle dragged to the edge of the screen is a back gesture to Android.
+            if (androidAt !== undefined && roundRuns(view, result) && !(leaveAskedAt !== null && androidAt - leaveAskedAt < BACK_AGAIN_MS)) {
+              set({ leaveAskedAt: androidAt });
+              break;
+            }
+            set({ leaveAskedAt: null });
+            // Without the friend nobody could go to the lobby, and the room ignores it.
+            send(view.room!.link === 'ok' ? 'to_lobby' : 'leave');
+            break;
+          case 'lobby':
             send('leave');
             break;
           case 'demo':
@@ -282,26 +325,39 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
         }
         return true;
       },
+      cutLink() {
+        const linkCut = !get().linkCut;
+        set({ linkCut });
+        client.send({ type: 'debug_link', cut: linkCut });
+      },
     };
   });
 
-  const sendProfile = () => client.send({ type: 'profile', nickname: useShell.getState().settings.nickname, powerSave });
+  const sendProfile = () => {
+    const { settings, powerSave } = useShell.getState();
+    client.send({ type: 'profile', nickname: settings.nickname, powerSave });
+  };
 
   const onView = (view: ShellView) => {
-    const { view: before, settings } = useShell.getState();
+    const { view: before, settings, result, linkCut, leaveAskedAt } = useShell.getState();
     for (const c of cuesFor(before, view)) deps.playCue(c, settings);
     if (view.visible === 'yes' && !visibleOnce) {
       visibleOnce = true;
       saveVisibleOnce(storage);
     }
     if (view.room === null) {
+      // The button for it goes with the room, and no friend can be found without a link.
+      if (before.room !== null && linkCut) useShell.getState().cutLink();
       // The player had gone back to the list when the room came up after all. It
       // is gone again and the search is on, so the list is what belongs on screen.
-      if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, route: 'join' });
-      return useShell.setState({ view });
+      if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, result: null, route: 'join' });
+      return useShell.setState({ view, result: null });
     }
     steps++; // whatever the player was on the way to
-    useShell.setState({ view, route: 'home', attempt: null });
+    const now = resultAfter(result, before, view);
+    // The question is about the round, so it goes with it.
+    const asked = roundRuns(view, now) ? leaveAskedAt : null;
+    useShell.setState({ view, result: now, leaveAskedAt: asked, route: 'home', attempt: null });
   };
 
   deps.prepareSound(useShell.getState().settings);

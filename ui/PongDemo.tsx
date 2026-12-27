@@ -1,19 +1,14 @@
-import { Canvas, Circle, Fill, Group, Line, RoundedRect } from '@shopify/react-native-skia';
 import { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import type { ProfileName } from '../transport/fake/profiles';
 import { Button, Chip, INK, MINE, MUTED, THEIRS } from './controls';
 import type { PongHud, PongStatus, PongThread } from './demo/pongHost';
+import { PongField } from './games/PongField';
 import { HudView } from './hud/DebugHud';
 import { strings } from './i18n/strings';
 import { describeEnd } from './lobbyMessages';
-import { fieldSize, fingerToField, UNITS_BALL_R, UNITS_H, UNITS_PADDLE_HALF, UNITS_PADDLE_INSET, UNITS_W } from './pong/field';
 import { startPong, type PongClient } from './worker/pongClient';
-import { usePongFrame } from './worker/usePongFrame';
-
-const THICK = 14;
-const PADDLE_W = 2 * UNITS_PADDLE_HALF;
 
 /** "JS load": the JS thread is blocked this long, this often, as a heavy screen would. */
 const LOAD_MS = 120;
@@ -81,17 +76,6 @@ function Match({ profile, thread }: { profile: ProfileName; thread: PongThread }
 function Game({ client, s, onRestart }: { client: PongClient; s: PongStatus; onRestart: () => void }) {
   const me = s.me ?? 0;
   const { points, phase } = s;
-  const [room, setRoom] = useState({ width: 0, height: 0 });
-  const { width, height } = fieldSize(room.width, room.height);
-  // Drawn from shared values, so a frame never re-renders React.
-  const { ballX, ballY, mine, theirs } = usePongFrame(client.frame);
-
-  const onLayout = useCallback((e: LayoutChangeEvent) => {
-    const { width: w, height: h } = e.nativeEvent.layout;
-    setRoom({ width: w, height: h });
-  }, []);
-  const follow = (e: GestureResponderEvent) => client.setFinger(fingerToField(e.nativeEvent.locationX, width, me));
-  const release = () => client.setFinger(null);
 
   return (
     <>
@@ -104,27 +88,13 @@ function Game({ client, s, onRestart }: { client: PongClient; s: PongStatus; onR
         </Text>
       </View>
 
-      <View style={styles.room} onLayout={onLayout}>
-        <View
-          style={{ width, height }}
-          onStartShouldSetResponder={() => true}
-          onResponderGrant={follow}
-          onResponderMove={follow}
-          onResponderRelease={release}
-          onResponderTerminate={release}
-          accessibilityLabel="Pong field">
-          {/* pointerEvents none: the finger's position must be relative to the field. */}
-          <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
-            <Fill color={INK} />
-            <Group transform={[{ scale: width / UNITS_W }]}>
-              <Line p1={{ x: 0, y: UNITS_H / 2 }} p2={{ x: UNITS_W, y: UNITS_H / 2 }} color="#3b444e" strokeWidth={3} />
-              <RoundedRect x={theirs} y={UNITS_PADDLE_INSET - THICK} width={PADDLE_W} height={THICK} r={6} color={THEIRS} />
-              <RoundedRect x={mine} y={UNITS_H - UNITS_PADDLE_INSET} width={PADDLE_W} height={THICK} r={6} color={MINE} />
-              <Circle cx={ballX} cy={ballY} r={UNITS_BALL_R} color="#ffffff" />
-            </Group>
-          </Canvas>
-        </View>
-
+      <PongField
+        frame={client.frame}
+        me={me}
+        active={phase.kind === 'playing'}
+        onFinger={client.setFinger}
+        label="Pong field"
+        style={styles.room}>
         {phase.kind === 'playing' ? null : (
           <View style={styles.overlay} pointerEvents="box-none">
             <View style={styles.card}>
@@ -140,7 +110,7 @@ function Game({ client, s, onRestart }: { client: PongClient; s: PongStatus; onR
             </View>
           </View>
         )}
-      </View>
+      </PongField>
     </>
   );
 }
@@ -169,7 +139,7 @@ const styles = StyleSheet.create({
   score: { fontSize: 26, fontWeight: '700', color: MUTED, fontVariant: ['tabular-nums'] },
   rounds: { fontSize: 13, color: MUTED },
   // The bottom margin keeps the field clear of the debug HUD.
-  room: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginBottom: 114 },
+  room: { flex: 1, alignSelf: 'stretch', marginBottom: 114 },
   overlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   card: { backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 22, paddingVertical: 16, alignItems: 'center', maxWidth: 280 },
   status: { fontSize: 18, fontWeight: '600', color: INK, textAlign: 'center' },

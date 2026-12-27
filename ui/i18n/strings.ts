@@ -141,6 +141,8 @@ const en = {
   cellEmpty: (cell: number) => `Square ${cell}, empty`,
   cellTaken: (cell: number, mark: string) => `Square ${cell}, ${mark}`,
   pongField: 'Pong field. Slide your finger to move your paddle.',
+  /** Android's back during a round, because a slide of the thumb can be taken for it. */
+  backAgain: 'Press back again to leave',
 
   // --- between rounds and after the match ---
   score: 'Score',
@@ -156,6 +158,10 @@ const en = {
   holdOnBody: 'The connection is slow.',
   reconnecting: 'Reconnecting',
   reconnectingBody: 'Your score is safe. This round will start again.',
+  /** In the lobby there is no score yet. */
+  reconnectingLobbyBody: "You'll go on as soon as your friend's phone answers.",
+  /** Between two rounds, or after the match: no round was broken off. */
+  reconnectingBetweenBody: "Your score is safe. You'll go on as soon as your friend's phone answers.",
   gaveUp: "Couldn't reconnect",
   gaveUpBody: 'Keep the phones close and Bluetooth on.',
 
@@ -339,6 +345,7 @@ const tr: Strings = {
   cellEmpty: (cell) => `${cell}. kare, boş`,
   cellTaken: (cell, mark) => `${cell}. kare, ${mark}`,
   pongField: 'Pong sahası. Raketini oynatmak için parmağını kaydır.',
+  backAgain: 'Ayrılmak için tekrar geri bas',
 
   // --- between rounds and after the match ---
   score: 'Skor',
@@ -354,6 +361,8 @@ const tr: Strings = {
   holdOnBody: 'Bağlantı yavaşladı.',
   reconnecting: 'Yeniden bağlanılıyor',
   reconnectingBody: 'Skorun güvende. Bu el baştan başlayacak.',
+  reconnectingLobbyBody: 'Arkadaşının telefonu yanıt verince devam edeceksiniz.',
+  reconnectingBetweenBody: 'Skorun güvende. Arkadaşının telefonu yanıt verince devam edeceksiniz.',
   gaveUp: 'Yeniden bağlanılamadı',
   gaveUpBody: 'Telefonları yakın tut, Bluetooth açık olsun.',
 

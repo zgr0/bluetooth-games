@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import type { MatchSnapshot } from '../framework/match/matchController';
 import type { TttView } from '../games/tictactoe/tictactoe';
 import type { ProfileName } from '../transport/fake/profiles';
-import { Button, INK, LINE, MINE, MUTED, THEIRS } from './controls';
+import { Button, INK, MUTED } from './controls';
 import { createLocalMatch, type LocalMatch } from './demo/localMatch';
+import { TttBoard } from './games/TttBoard';
 import { DebugHud } from './hud/DebugHud';
 import { logMetric } from './hud/logMetric';
 import { strings } from './i18n/strings';
@@ -60,7 +61,6 @@ function Board({ match, onRestart }: { match: LocalMatch; onRestart: () => void 
   const view = s.view;
   const phase = s.phase;
   const canPlay = phase.kind === 'playing' && view !== null && view.isMyTurn && !s.awaitingHost;
-  const winLine = view?.winLine ?? [];
 
   return (
     <View style={styles.boardWrap}>
@@ -69,19 +69,13 @@ function Board({ match, onRestart }: { match: LocalMatch; onRestart: () => void 
         You {s.score[0]} – {s.score[1]} Friend{view ? `   ·   you are ${view.myMark.toUpperCase()}` : ''}
       </Text>
 
-      <View style={styles.grid}>
-        {(view?.cells ?? ['', '', '', '', '', '', '', '', '']).map((mark, i) => (
-          <Pressable
-            key={i}
-            disabled={!canPlay || mark !== ''}
-            onPress={() => match.host.submit({ cell: i })}
-            style={[styles.cell, winLine.includes(i) && styles.cellWin]}
-            accessibilityRole="button"
-            accessibilityLabel={`Cell ${i + 1}${mark ? `, ${mark}` : ', empty'}`}>
-            <Text style={[styles.mark, mark === view?.myMark ? styles.markMine : styles.markTheirs]}>{mark.toUpperCase()}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <TttBoard
+        view={view}
+        size={300}
+        canMove={canPlay}
+        onMove={(cell) => match.host.submit({ cell })}
+        label={(cell, mark) => `Cell ${cell}, ${mark || 'empty'}`}
+      />
 
       <View style={styles.row}>
         {phase.kind === 'round_over' ? (
@@ -125,10 +119,4 @@ const styles = StyleSheet.create({
   boardWrap: { alignItems: 'center', marginTop: 12 },
   status: { fontSize: 18, fontWeight: '600', color: INK, textAlign: 'center', minHeight: 48, maxWidth: 320 },
   score: { fontSize: 14, color: MUTED, marginBottom: 12 },
-  grid: { width: 300, height: 300, flexDirection: 'row', flexWrap: 'wrap', backgroundColor: LINE, gap: 4, padding: 4, borderRadius: 12 },
-  cell: { width: 94, height: 94, backgroundColor: '#fff', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  cellWin: { backgroundColor: '#fef3c7' },
-  mark: { fontSize: 48, fontWeight: '700' },
-  markMine: { color: MINE },
-  markTheirs: { color: THEIRS },
 });

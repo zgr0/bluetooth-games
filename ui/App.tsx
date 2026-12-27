@@ -9,7 +9,7 @@ import { HostScreen } from './screens/HostScreen';
 import { JoinScreen } from './screens/JoinScreen';
 import { PrimerScreen } from './screens/PrimerScreen';
 import { QrScanScreen } from './screens/QrScanScreen';
-import { RoomPlaceholder } from './screens/RoomPlaceholder';
+import { RoomScreen } from './screens/RoomScreen';
 import { screenFor, useShell, whatIsShown } from './shell/store';
 import { usePowerSave } from './shell/usePowerSave';
 
@@ -17,7 +17,7 @@ export function App() {
   usePhone();
   const route = useShell((s) => s.route);
   const screen = useShell((s) => screenFor(s.route, s.view));
-  const shown = useShell((s) => whatIsShown(s.route, s.view, s.attempt));
+  const shown = useShell(whatIsShown);
   // Once it is there, not when it was decided: drawing it can take a while.
   useLayoutEffect(() => pressGuard.show(shown, performance.now()), [shown]);
   switch (screen) {
@@ -33,7 +33,7 @@ export function App() {
       return <QrScanScreen />;
     case 'lobby':
     case 'match':
-      return <RoomPlaceholder />;
+      return <RoomScreen screen={screen} />;
     case 'demo':
       return (
         <>
@@ -52,11 +52,11 @@ function usePhone(): void {
     const app = AppState.addEventListener('change', (state) => {
       if (state === 'active') resumed();
     });
-    // A new function each time, never `back` itself. When Android rebuilds the
+    // A new function each time, not one kept outside. When Android rebuilds the
     // activity, as after a change of font size, the new App mounts before the old
     // one goes, and React Native tells handlers apart by identity: the old App
     // would take the new one's away, and back would leave the app from any screen.
-    const button = BackHandler.addEventListener('hardwareBackPress', () => back());
+    const button = BackHandler.addEventListener('hardwareBackPress', () => back(performance.now()));
     return () => {
       app.remove();
       button.remove();

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { RoomView } from '../../framework/room/room';
+import { newSeries } from '../../framework/room/series';
 import { PressGuard, SETTLE_MS } from '../pressGuard';
-import { whatIsShown, type Primer, type Route } from '../shell/createShellStore';
+import { whatIsShown, type Primer, type Route, type Shown } from '../shell/createShellStore';
 import type { ShellView } from '../shell/shellTypes';
 
 const IDLE: ShellView = {
@@ -10,11 +11,19 @@ const IDLE: ShellView = {
 };
 const TICKET = { code: 'ABCD', nameHash: 7 };
 const room = (stage: RoomView['stage']): ShellView => ({ ...IDLE, mode: 'room', room: { stage, link: 'ok' } as RoomView });
+const ROOM: RoomView = {
+  stage: 'match', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
+};
 const failed: ShellView = { ...IDLE, problem: 'not_found' };
 const primer = (p: Primer['primer'], step: Primer['step'] = 'explain', goal: Primer['goal'] = 'host'): Route => ({ primer: p, goal, step });
 
-type State = [Route, ShellView?, (typeof TICKET | null)?];
-const shown = ([route, view = IDLE, attempt = null]: State) => whatIsShown(route, view, attempt);
+type State = [Route, ShellView?, (typeof TICKET | null)?, Partial<Shown>?];
+const shown = ([route, view = IDLE, attempt = null, more]: State) =>
+  whatIsShown({ route, view, attempt, result: null, powerSave: false, ...more });
+
+const WON = { result: { kind: 'win', player: 0 } } as const;
+const inRoom = (r: Partial<RoomView>, v: Partial<ShellView> = {}): ShellView => ({ ...room('match'), ...v, room: { ...ROOM, ...r } });
 
 describe('a second tap at the same place', () => {
   it.each<[string, State, State]>([
@@ -31,6 +40,28 @@ describe('a second tap at the same place', () => {
     ['Try again, then Cancel in the search', ['join', failed, TICKET], ['join', IDLE, TICKET]],
     ['OK on home, then what the card had covered', ['home', failed], ['home']],
     ['the lobby, then the match', ['home', room('lobby')], ['home', room('match')]],
+    ['a last move, then Next round', ['home', inRoom({})], ['home', inRoom({}), null, WON]],
+    ['Next round, then a move in it', ['home', inRoom({}), null, WON], ['home', inRoom({})]],
+    ['Next round, then Rematch', ['home', inRoom({}), null, WON], ['home', inRoom({ stage: 'series_over' }), null, WON]],
+    ['a move, then Leave on the overlay', ['home', inRoom({})], ['home', inRoom({ link: 'reconnecting' })]],
+    ['Leave, then Try again', ['home', inRoom({ link: 'reconnecting' })], ['home', inRoom({ link: 'gave_up' })]],
+    ['Try again, then what was under it', ['home', inRoom({ link: 'gave_up' })], ['home', inRoom({})]],
+    [
+      'Try again, then Make visible',
+      ['home', inRoom({ link: 'gave_up' }, { ticket: TICKET, visible: 'yes' })],
+      ['home', inRoom({ link: 'gave_up' }, { ticket: TICKET, visible: 'no' })],
+    ],
+    [
+      'a game, pushed down by a notice',
+      ['home', inRoom({ stage: 'lobby' })],
+      ['home', inRoom({ stage: 'lobby', notice: { kind: 'game_mismatch' } })],
+    ],
+    ['Start, pushed down by our warning', ['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby' }), null, { powerSave: true }]],
+    [
+      "Start, pushed down by the friend's warning",
+      ['home', inRoom({ stage: 'lobby' })],
+      ['home', inRoom({ stage: 'lobby', peer: { nickname: 'Işıl', powerSave: true } })],
+    ],
   ])('%s: is ignored', (_, before, after) => {
     const g = new PressGuard();
     g.show(shown(before), 0);
@@ -50,6 +81,22 @@ it('news on the same screen does not hold the buttons up', () => {
   g.show(shown(['host', { ...IDLE, mode: 'hosting', ticket: TICKET, visible: 'asking' }]), 2000);
   g.show(shown(['host', { ...IDLE, mode: 'hosting', ticket: TICKET, visible: 'no' }]), 3000);
   expect(g.allows(3001)).toBe(true);
+});
+
+it('play and small news in a room do not hold the taps up', () => {
+  const game = (isMyTurn: boolean, points: [number, number]): Partial<ShellView> => ({
+    game: { gameId: 1, phase: { kind: 'playing', round: 1 }, board: { isMyTurn }, points },
+  });
+  const same = (...states: State[]) => expect(new Set(states.map(shown)).size).toBe(1);
+  same(
+    ['home', inRoom({}, game(false, [0, 0]))],
+    ['home', inRoom({}, game(true, [0, 1]))],
+    ['home', inRoom({ link: 'hold_on' }, game(true, [0, 1]))], // brings no button
+    ['home', inRoom({ peer: { nickname: 'Işıl', powerSave: true } }, game(true, [0, 1])), null, { powerSave: true }],
+  );
+  const over = (r: Partial<RoomView>): State => ['home', inRoom({ stage: 'series_over', ...r }), null, WON];
+  same(over({}), over({ rematch: { local: false, peer: true } }), over({ rematch: { local: true, peer: true } }));
+  same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', pick: { gameId: 2, bestOf: 5 } })]);
 });
 
 it('works again by itself, and for a screen that comes back', () => {
