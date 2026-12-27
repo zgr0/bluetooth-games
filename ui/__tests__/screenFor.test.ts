@@ -1,0 +1,412 @@
+import { describe, expect, it } from 'vitest';
+
+import type { RoomView } from '../../framework/room/room';
+import { newSeries } from '../../framework/room/series';
+import { formatQr, type JoinTicket } from '../../protocol/joinTicket';
+import type { Cue } from '../feedback/cues';
+import type { Answer } from '../permissions/plan';
+import { NO_FINGER } from '../pong/field';
+import { loadSettings, type KeyValue, type Settings } from '../settings/settings';
+import { canRetry, createShellStore, screenFor, type Route, type Screen } from '../shell/createShellStore';
+import { ShellHost } from '../shell/shellHost';
+import type { ShellCommand, ShellView } from '../shell/shellTypes';
+import { createSimulatedWorld, FRIEND_NICKNAME } from '../shell/simulatedFriend';
+
+const IDLE: ShellView = {
+  mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null, simulated: false,
+};
+const LOBBY: RoomView = {
+  stage: 'lobby', link: 'ok', me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
+};
+const inRoom = (r: Partial<RoomView> = {}): ShellView => ({ ...IDLE, mode: 'room', room: { ...LOBBY, ...r } });
+const TICKET: JoinTicket = { code: 'ABCD', nameHash: 7 };
+
+const primer = (step: 'explain' | 'denied' | 'open_settings'): Route => ({ primer: 'bluetooth', goal: 'host', step });
+const ROUTES: [Route, Screen][] = [
+  ['home', 'home'],
+  ['host', 'host'],
+  ['join', 'join'],
+  ['qr', 'qr'],
+  ['demo', 'demo'],
+  [primer('explain'), 'primer'],
+  [primer('denied'), 'primer'],
+  [primer('open_settings'), 'primer'],
+];
+
+describe('screenFor', () => {
+  it.each(ROUTES)('without a room the route %j decides, in every mode', (route, screen) => {
+    for (const mode of ['idle', 'hosting', 'scanning', 'joining'] as const) {
+      expect(screenFor(route, { ...IDLE, mode })).toBe(screen);
+      expect(screenFor(route, { ...IDLE, mode, problem: 'permission_denied' })).toBe(screen);
+    }
+  });
+
+  it.each([
+    ['lobby', 'lobby'],
+    ['match', 'match'],
+    ['series_over', 'match'],
+  ] as const)('a room in stage %s wins over every route', (stage, screen) => {
+    for (const [route] of ROUTES) {
+      expect(screenFor(route, inRoom({ stage }))).toBe(screen);
+      expect(screenFor(route, inRoom({ stage, link: 'gave_up' }))).toBe(screen);
+    }
+  });
+
+  it.each(['connecting', 'ended'] as const)('a room in stage %s is not one to show', (stage) => {
+    expect(screenFor('join', inRoom({ stage }))).toBe('join');
+  });
+});
+
+/** A phone whose answers the test gives. */
+function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<string, string> } = {}) {
+  const saved = new Map(Object.entries(o.saved ?? {}));
+  const kv: KeyValue = { get: (k) => saved.get(k), set: (k, v) => void saved.set(k, v) };
+  const p = {
+    granted: new Set<string>(),
+    answer: 'granted' as Answer,
+    asked: [] as (readonly string[])[],
+    settingsOpened: 0,
+    sent: [] as ShellCommand[],
+    cues: [] as Cue[],
+    prepared: [] as boolean[],
+    saved,
+    show: (_: ShellView) => {},
+  };
+  const { useShell } = createShellStore({
+    start: (events) => {
+      p.show = events.onView;
+      events.onView({ ...IDLE, simulated: o.simulated ?? false }); // on the JS thread it comes before start() returns
+      return { send: (c: ShellCommand) => void p.sent.push(c) };
+    },
+    storage: kv,
+    simulated: o.simulated ?? false,
+    apiLevel: o.apiLevel ?? 34,
+    checkPermissions: async (list) => list.every((x) => p.granted.has(x)),
+    requestPermissions: async (list) => {
+      p.asked.push(list);
+      if (p.answer === 'granted') for (const x of list) p.granted.add(x);
+      return list.map(() => p.answer);
+    },
+    openSettings: () => void p.settingsOpened++,
+    playCue: (c) => void p.cues.push(c),
+    prepareSound: (s: Settings) => void p.prepared.push(s.sound),
+  });
+  const at = () => screenFor(useShell.getState().route, useShell.getState().view);
+  const commands = () => p.sent.filter((c) => c.type !== 'profile').map((c) => c.type);
+  return Object.assign(p, { useShell, do: () => useShell.getState(), at, commands });
+}
+/** Every permission call answers at once, so all that follows has happened after this. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe('at start and on change', () => {
+  it('sends the saved profile first, and again only when something in it changes', () => {
+    const p = phone({ saved: { settings: JSON.stringify({ nickname: 'Ayşe' }) } });
+    expect(p.sent).toEqual([{ type: 'profile', nickname: 'Ayşe', powerSave: false }]);
+    p.do().setPowerSave(false);
+    p.do().change({ sound: false });
+    expect(p.sent).toHaveLength(1);
+    p.do().setPowerSave(true);
+    p.do().change({ nickname: 'Işıl' });
+    expect(p.sent.slice(1)).toEqual([
+      { type: 'profile', nickname: 'Ayşe', powerSave: true },
+      { type: 'profile', nickname: 'Işıl', powerSave: true },
+    ]);
+  });
+
+  it('saves every change, and gets the sound ready with each', () => {
+    const p = phone();
+    p.do().change({ sound: false });
+    p.do().change({ lang: 'tr' });
+    expect(loadSettings({ get: (k) => p.saved.get(k), set: () => {} })).toMatchObject({ sound: false, lang: 'tr' });
+    expect(p.prepared).toEqual([true, false, false]);
+  });
+
+  it('gives every view to the cues, in order', () => {
+    const p = phone();
+    p.show(inRoom());
+    p.show(inRoom({ link: 'reconnecting' }));
+    p.show(inRoom());
+    expect(p.cues).toEqual(['connected', 'link_trouble', 'link_back']);
+  });
+});
+
+describe('hosting', () => {
+  it('explains Bluetooth, then being visible, then hosts', async () => {
+    const p = phone();
+    p.do().host();
+    await settle();
+    expect(p.do().route).toEqual({ primer: 'bluetooth', goal: 'host', step: 'explain' });
+    expect(p.asked).toEqual([]);
+    p.do().primerButton();
+    await settle();
+    expect(p.asked).toEqual([['android.permission.BLUETOOTH_ADVERTISE', 'android.permission.BLUETOOTH_CONNECT']]);
+    expect(p.do().route).toEqual({ primer: 'visible', goal: 'host', step: 'explain' });
+    expect(p.commands()).toEqual([]);
+    p.do().primerButton();
+    expect(p.at()).toBe('host');
+    expect(p.commands()).toEqual(['host']);
+  });
+
+  it('explains being visible until the player has once accepted, also after a restart', async () => {
+    const p = phone({ apiLevel: 30 });
+    const host = async (q: typeof p) => {
+      q.do().host();
+      await settle();
+      return q.at();
+    };
+    expect(await host(p)).toBe('primer');
+    p.do().primerButton();
+    p.show({ ...IDLE, mode: 'hosting', visible: 'asking' });
+    p.show({ ...IDLE, mode: 'hosting', visible: 'no' }); // refused
+    p.do().back();
+    expect(await host(p)).toBe('primer');
+    p.do().primerButton();
+    p.show({ ...IDLE, mode: 'hosting', visible: 'yes' });
+    p.do().back();
+    expect(await host(p)).toBe('host');
+    expect(await host(phone({ apiLevel: 30, saved: Object.fromEntries(p.saved) }))).toBe('host');
+  });
+
+  it('a refusal stays on the primer; one for good leads to the settings, and coming back goes on by itself', async () => {
+    const p = phone();
+    p.answer = 'denied';
+    p.do().host();
+    await settle();
+    p.do().primerButton();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', step: 'denied' });
+    p.answer = 'never_ask_again';
+    p.do().primerButton();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', step: 'open_settings' });
+    p.do().primerButton();
+    expect([p.settingsOpened, p.asked.length]).toEqual([1, 2]);
+    p.do().resumed();
+    await settle();
+    expect(p.do().route).toMatchObject({ step: 'open_settings' }); // came back without having changed it
+    for (const x of p.asked[0]!) p.granted.add(x);
+    p.do().resumed();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'visible' });
+  });
+
+  it('going elsewhere while a permission is still being looked up counts', async () => {
+    const p = phone();
+    p.do().host();
+    p.do().openDemo();
+    p.do().back();
+    await settle();
+    expect(p.at()).toBe('home');
+  });
+
+  it('cancel also leaves a friend who arrives at that very moment', async () => {
+    const p = phone({ apiLevel: 30, saved: { visibleOnce: '1' } });
+    p.do().host();
+    await settle();
+    expect(p.do().back()).toBe(true);
+    expect(p.commands()).toEqual(['host', 'stop', 'leave']);
+    expect(p.at()).toBe('home');
+  });
+});
+
+describe('the simulated world', () => {
+  it('shows the Bluetooth primer once per run and never asks Android; the camera is real', async () => {
+    const p = phone({ simulated: true, saved: { visibleOnce: '1' } });
+    p.do().join();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', goal: 'join' });
+    p.do().primerButton();
+    await settle();
+    expect(p.at()).toBe('join');
+    p.do().back();
+    p.do().join();
+    await settle();
+    expect(p.at()).toBe('join');
+    expect(p.asked).toEqual([]);
+
+    p.do().scanQr();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'camera' });
+    p.do().primerButton();
+    await settle();
+    expect(p.asked).toEqual([['android.permission.CAMERA']]);
+    expect(p.at()).toBe('qr');
+  });
+});
+
+/** On the join screen, with everything granted. */
+async function joining(o?: Parameters<typeof phone>[0]) {
+  const p = phone(o);
+  p.granted = new Set(['BLUETOOTH_SCAN', 'BLUETOOTH_CONNECT', 'BLUETOOTH_ADVERTISE', 'CAMERA'].map((x) => `android.permission.${x}`));
+  p.do().join();
+  await settle();
+  p.show({ ...IDLE, mode: 'scanning' });
+  return p;
+}
+
+describe('joining', () => {
+  it('is not possible where scanning needs location, although nothing would have to be granted', async () => {
+    const p = phone({ apiLevel: 30 });
+    expect(p.do().canJoin).toBe(false);
+    p.do().join();
+    await settle();
+    expect(p.at()).toBe('home');
+    expect(p.commands()).toEqual([]);
+    expect(phone({ apiLevel: 31 }).do().canJoin).toBe(true);
+  });
+
+  it('back during the search returns to the list, and from there home', async () => {
+    const p = await joining();
+    p.do().joinGame(TICKET);
+    expect(p.do().attempt).toEqual(TICKET);
+    p.do().back();
+    expect([p.at(), p.do().attempt]).toEqual(['join', null]);
+    p.do().back();
+    expect(p.at()).toBe('home');
+    expect(p.commands()).toEqual(['scan', 'join', 'scan', 'stop', 'leave']);
+  });
+
+  it('a scanned code of ours joins, once; another one only says so', async () => {
+    const p = await joining();
+    p.do().scanQr();
+    await settle();
+    expect(p.at()).toBe('qr');
+    expect(p.do().scanned('https://example.com')).toBe(false);
+    expect(p.at()).toBe('qr');
+    expect(p.do().scanned(formatQr(TICKET))).toBe(true);
+    p.do().scanned(formatQr(TICKET)); // the camera had one more frame
+    expect([p.at(), p.do().attempt]).toEqual(['join', TICKET]);
+    expect(p.sent.filter((c) => c.type === 'join')).toEqual([{ type: 'join', ticket: TICKET }]);
+  });
+
+  it('back from the camera finds the list still running, or starts it again', async () => {
+    const p = await joining();
+    p.do().scanQr();
+    await settle();
+    p.do().back();
+    expect([p.at(), p.commands()]).toEqual(['join', ['scan']]);
+    p.do().scanQr();
+    await settle();
+    p.show({ ...IDLE, problem: 'scan_failed' });
+    p.do().dismiss();
+    expect(p.at()).toBe('qr');
+    p.show(IDLE);
+    p.do().back();
+    expect([p.at(), p.commands()]).toEqual(['join', ['scan', 'stop', 'scan']]);
+  });
+
+  it('a room puts the route back to home, so that this is where the player is when it ends', async () => {
+    const p = await joining();
+    p.do().joinGame(TICKET);
+    p.show(inRoom({ me: 1 }));
+    expect([p.at(), p.do().route, p.do().attempt]).toEqual(['lobby', 'home', null]);
+    expect(p.do().back()).toBe(true);
+    expect(p.commands().at(-1)).toBe('leave');
+    p.show({ ...IDLE, problem: { kind: 'peer_left' } });
+    expect(p.at()).toBe('home');
+    expect(p.do().back()).toBe(false); // Android's own: the app closes
+  });
+});
+
+describe('problems', () => {
+  it('try again repeats what failed', async () => {
+    const p = await joining();
+    p.do().joinGame(TICKET);
+    p.show({ ...IDLE, problem: 'not_found' });
+    p.do().retry();
+    await settle();
+    expect(p.sent.at(-1)).toEqual({ type: 'join', ticket: TICKET });
+    p.show({ ...IDLE, problem: 'not_found' });
+    p.do().dismiss();
+    expect([p.at(), p.commands().at(-1)]).toEqual(['join', 'scan']);
+    p.show({ ...IDLE, problem: 'bluetooth_off' });
+    p.do().retry();
+    await settle();
+    expect(p.commands().slice(-2)).toEqual(['scan', 'scan']);
+    p.do().dismiss();
+    expect(p.at()).toBe('home');
+  });
+
+  it('hosting again goes through the permissions, which may be what is missing', async () => {
+    const p = await joining({ saved: { visibleOnce: '1' } });
+    p.do().back();
+    p.do().host();
+    await settle();
+    p.show({ ...IDLE, problem: 'permission_denied' });
+    p.granted.clear();
+    p.do().retry();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', goal: 'host' });
+  });
+
+  it('on home it goes away by hand, or by starting something new', async () => {
+    const p = phone();
+    p.show({ ...IDLE, problem: { kind: 'peer_left' } });
+    p.do().dismiss();
+    expect([p.at(), p.commands()]).toEqual(['home', ['stop']]);
+    p.do().host();
+    await settle();
+    expect(p.commands()).toEqual(['stop', 'stop']); // the primer must not still show it
+  });
+
+  it('offers to try again only where that can help', () => {
+    const yes: ShellView['problem'][] = [
+      'not_found', 'bluetooth_off', 'permission_denied', 'advertise_failed', 'scan_failed', { kind: 'refused', reason: 'busy' },
+      { kind: 'session', failure: { kind: 'handshake_timeout' } },
+    ];
+    const no: ShellView['problem'][] = [
+      null, 'unsupported', { kind: 'wrong_host' }, { kind: 'refused', reason: 'wrong_code' }, { kind: 'peer_left' },
+      { kind: 'session', failure: { kind: 'version_mismatch', localVersion: 4, remoteVersion: 5 } },
+    ];
+    expect(yes.map(canRetry)).toEqual(yes.map(() => true));
+    expect(no.map(canRetry)).toEqual(no.map(() => false));
+  });
+});
+
+it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, and home again', async (role) => {
+  let host!: ShellHost;
+  const { useShell } = createShellStore({
+    start: (events) => {
+      host = new ShellHost(createSimulatedWorld(1, 'typical'), {
+        now: () => 0,
+        readFinger: () => NO_FINGER,
+        showFrame: () => {},
+        onView: (v) => events.onView(structuredClone(v)),
+        onLog: () => {},
+      });
+      return { send: (c: ShellCommand) => host.send(structuredClone(c)) };
+    },
+    storage: { get: () => undefined, set: () => {} },
+    simulated: true,
+    apiLevel: 34,
+    checkPermissions: async () => false,
+    requestPermissions: async () => expect.unreachable(),
+    openSettings: () => {},
+    playCue: () => {},
+    prepareSound: () => {},
+  });
+  const s = useShell.getState;
+  const at = () => screenFor(s().route, s().view);
+  let ms = 0;
+  const until = (done: () => boolean) => {
+    for (const end = ms + 10_000; ms < end && !done(); ) host.pace((ms += 1000 / 60));
+    expect(done()).toBe(true);
+  };
+  s()[role]();
+  for (let i = 0; i < 3 && at() !== role; i++) {
+    await settle();
+    s().primerButton();
+    await settle();
+  }
+  expect(at()).toBe(role);
+  if (role === 'join') {
+    until(() => s().view.hosts.length > 0);
+    s().joinGame(s().view.hosts[0]!.ticket);
+  }
+  until(() => at() === 'lobby');
+  expect(s().view.room!.peer!.nickname).toBe(FRIEND_NICKNAME);
+  s().back();
+  until(() => at() === 'home');
+  expect(s().view).toMatchObject({ mode: 'idle', problem: null });
+});

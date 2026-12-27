@@ -18,6 +18,7 @@ export interface KeyValue {
 
 const SETTINGS_KEY = 'settings';
 const CLIENT_ID_KEY = 'clientId';
+const VISIBLE_ONCE_KEY = 'visibleOnce';
 const U32_MAX = 0xffffffff;
 
 /** A full disk must not crash the app; the value is then only lost on restart. */
@@ -51,6 +52,15 @@ export function loadSettings(kv: KeyValue): Settings {
 
 export function saveSettings(kv: KeyValue, s: Settings): void {
   store(kv, SETTINGS_KEY, JSON.stringify({ ...s, nickname: cutNickname(s.nickname) }));
+}
+
+/** Whether the player has ever let this phone be found. From then on it needs no explaining. */
+export function loadVisibleOnce(kv: KeyValue): boolean {
+  return kv.get(VISIBLE_ONCE_KEY) === '1';
+}
+
+export function saveVisibleOnce(kv: KeyValue): void {
+  store(kv, VISIBLE_ONCE_KEY, '1');
 }
 
 /**

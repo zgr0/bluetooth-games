@@ -108,7 +108,7 @@ export class PongHost {
 }
 
 /** Drive a host with the real 60 Hz TickLoop. Returns the stop function. */
-export function runPongLoop(host: PongHost, timer: TickTimer): () => void {
+export function runPongLoop(host: Pick<PongHost, 'pace'>, timer: TickTimer): () => void {
   const start = timer.now();
   // Starts the match's own clock on the same instant, so both share deadlines.
   host.pace(start);

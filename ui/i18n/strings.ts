@@ -23,6 +23,7 @@ const en = {
   // --- used on several screens ---
   appTitle: 'Bluetooth Games',
   back: 'Back',
+  ok: 'OK',
   cancel: 'Cancel',
   tryAgain: 'Try again',
   leave: 'Leave',
@@ -102,7 +103,9 @@ const en = {
   searchingBody: "This can take a little while, and that's normal. Keep the phones close.",
   connecting: 'Connecting…',
   scanQr: 'Scan QR code',
+  scanHint: "Point the camera at the QR code on your friend's screen.",
   unrelatedQr: "That's a different QR code. Scan the one on your friend's screen.",
+  cameraFailed: "The camera didn't start. Go back and pick your friend from the list.",
 
   // --- lobby ---
   you: 'You',
@@ -228,6 +231,7 @@ const tr: Strings = {
   // --- used on several screens ---
   appTitle: 'Bluetooth Oyunları',
   back: 'Geri',
+  ok: 'Tamam',
   cancel: 'Vazgeç',
   tryAgain: 'Tekrar dene',
   leave: 'Ayrıl',
@@ -304,7 +308,9 @@ const tr: Strings = {
   searchingBody: 'Biraz sürebilir, bu normal. Telefonları yakın tut.',
   connecting: 'Bağlanılıyor…',
   scanQr: 'QR kodunu okut',
+  scanHint: 'Kamerayı arkadaşının ekranındaki QR koduna tut.',
   unrelatedQr: 'Bu başka bir QR kodu. Arkadaşının ekranındakini okut.',
+  cameraFailed: 'Kamera açılmadı. Geri dönüp arkadaşını listeden seç.',
 
   // --- lobby ---
   you: 'Sen',
