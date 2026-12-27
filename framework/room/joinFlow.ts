@@ -88,13 +88,26 @@ export class JoinFlow {
     this.cfg.onState(s);
   }
 
-  /** Stop searching and hang up, now and without a word. Does nothing after `joined`: the room is the owner's then. */
-  cancel(): void {
-    if (this.over) return;
+  /**
+   * Stop searching and hang up. Does nothing after `joined`: the room is the owner's then.
+   *
+   * With a session up, the host may already have let us in, and would wait for
+   * us to come back if we just vanished. The room is then returned with its
+   * goodbye on the way: the caller ticks it until `session()` is null, as after
+   * any `leave()`, and disposes of it.
+   */
+  cancel(): Room | null {
+    if (this.over) return null;
     this.over = true;
     this.stopDiscovery();
-    this.attempt?.room.dispose();
+    const room = this.attempt?.room ?? null;
     this.attempt = null;
+    if (room?.session()?.state() === 'established') {
+      room.leave();
+      return room;
+    }
+    room?.dispose();
+    return null;
   }
 
   // --- searching -----------------------------------------------------------------

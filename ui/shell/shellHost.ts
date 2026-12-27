@@ -100,8 +100,6 @@ export class ShellHost {
 
   send(c: ShellCommand): void {
     if (this.disposed) return;
-    // The app sends the profile by itself: the player may not have read the problem yet.
-    if (c.type !== 'profile') this.problem = null;
     try {
       this.obey(c);
     } catch (e) {
@@ -178,6 +176,7 @@ export class ShellHost {
         pong.setInput(this.intent);
       }
       this.world.pace(realMs);
+      if (this.disposed) return; // by a screen, from inside onView
       const frame = this.frames?.next() ?? null;
       if (frame !== null) this.ports.showFrame(frame);
     } catch (e) {
@@ -191,7 +190,7 @@ export class ShellHost {
     this.disposed = true;
     this.loop.stop();
     this.stopScan();
-    this.flow?.cancel();
+    this.flow?.cancel()?.dispose();
     this.setAdvertising(false);
     this.room?.dispose();
     this.leaving?.dispose();
@@ -264,7 +263,7 @@ export class ShellHost {
     const scan: Scan = { found: [], stop: () => {} };
     this.scan = scan;
     this.mode = 'scanning';
-    scan.stop = this.world.nearby.scan(
+    const stop = this.world.nearby.scan(
       (ad) => {
         if (this.scan === scan) this.onAdvert(scan, ad);
       },
@@ -275,6 +274,9 @@ export class ShellHost {
         this.settle();
       }
     );
+    // An advert may come in before scan() returns, and a screen may answer it with a command.
+    if (this.scan === scan) scan.stop = stop;
+    else stop();
   }
 
   private onAdvert(scan: Scan, ad: RawAd): void {
@@ -323,11 +325,17 @@ export class ShellHost {
 
   // --- ending --------------------------------------------------------------------------
 
-  /** End whatever is running. A friend who is there is told. */
+  /**
+   * End whatever is running. A friend who is there is told. Every command that
+   * gets the player away from a problem comes through here, and no other: one
+   * that is ignored must not take the reason off the screen.
+   */
   private end(): void {
+    this.problem = null;
     this.stopScan();
-    this.flow?.cancel();
+    const halfOpen = this.flow?.cancel() ?? null;
     this.flow = null;
+    if (halfOpen !== null) this.sayGoodbye(halfOpen);
     this.closeRoom();
     this.mode = 'idle';
   }
@@ -347,8 +355,17 @@ export class ShellHost {
     this.visible = 'no';
     this.visibleUntil = 0;
     if (room === null) return;
+    const hadFriend = room.view().peer !== null;
     room.leave();
-    if (room.session() === null) return room.dispose(); // nobody to say goodbye to
+    // The session alone does not tell: a slow radio takes a while to let go of a
+    // link that nobody was at the other end of. That must not cost an older room
+    // its goodbye.
+    if (room.session() === null || (!hadFriend && this.leaving !== null)) return room.dispose();
+    this.sayGoodbye(room);
+  }
+
+  /** Tick a room we have left until its goodbye is out. There is one at a time, and the latest counts. */
+  private sayGoodbye(room: Room): void {
     this.leaving?.dispose();
     this.leaving = room;
   }

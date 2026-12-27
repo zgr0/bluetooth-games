@@ -170,11 +170,19 @@ function setup(o: Setup = {}) {
   });
   /** What an owner does: one of the two, every tick. */
   let guestLoop: TickLoop | null = null;
+  let leaving: Room | null = null;
+  /** Cancel, and tick what is handed over until its goodbye is out. */
+  const cancel = (): Room | null => (leaving = flow.cancel());
   const start = () => {
     sched.advanceBy(200); // the others are visible by now
     guestLoop = drive((t) => {
       try {
-        if (joined) joined.tick(t);
+        if (leaving) {
+          leaving.tick(t);
+          if (leaving.session() !== null) return;
+          leaving.dispose();
+          leaving = null;
+        } else if (joined) joined.tick(t);
         else flow.tick(t);
       } catch (e) {
         errors.push(e);
@@ -215,7 +223,7 @@ function setup(o: Setup = {}) {
 
   return {
     sched, world, phone, hostOn, answering, speaking, guestPhone, flow, states, errors, discoveries, dials, ticks, rooms,
-    start, run, last, kinds, finish, expectQuiet, pendingAfterStop, reason, open, clashes: () => clashes,
+    start, run, cancel, last, kinds, finish, expectQuiet, pendingAfterStop, reason, open, clashes: () => clashes,
     guestLoop: () => guestLoop!,
   };
 }
@@ -520,16 +528,40 @@ describe('JoinFlow: cancel', () => {
       w.run(at);
       if (w.last()?.kind === 'joined') break;
       const before = w.kinds();
-      w.flow.cancel();
-      w.flow.cancel();
-      expect(w.open()).toBe(0);
+      const goodbye = w.cancel();
+      expect(w.flow.cancel()).toBeNull();
+      expect(w.open()).toBe(goodbye === null ? 0 : 1);
       w.expectQuiet();
       expect(w.kinds()).toEqual(before);
       // The host is not stuck with us, and nothing of ours is left.
-      expect(host.view().end).toBeNull();
+      expect(host.view().end).toEqual(goodbye === null ? null : { kind: 'peer_left' });
       host.dispose();
       expect(w.pendingAfterStop(), `cancelled after ${at} ms`).toBe(0);
     }
+  });
+
+  it.each(PROFILES)('%s: at any moment of a join, the host hears a goodbye or goes on waiting', (options) => {
+    const ends = { left: 0, waiting: 0 };
+    for (let seed = 1; seed <= 5; seed++) {
+      for (let ticks = 0; ; ticks++) {
+        const w = setup({ options, seed });
+        const host = w.hostOn(w.phone('00:01'));
+        w.start();
+        while (w.dials.length === 0) w.run(1);
+        w.run(ticks * 16);
+        if (w.last()!.kind === 'joined') break;
+        w.cancel();
+        w.run(8000); // long enough to show as reconnecting
+        const { stage, end } = host.view();
+        const how = `seed ${seed}, cancelled ${ticks} ticks into the dial`;
+        if (stage === 'ended') expect(end, how).toEqual({ kind: 'peer_left' });
+        else expect(stage, how).toBe('connecting');
+        ends[stage === 'ended' ? 'left' : 'waiting']++;
+        expect(w.open(), how).toBe(0);
+      }
+    }
+    expect(ends.left).toBeGreaterThan(0);
+    expect(ends.waiting).toBeGreaterThan(0);
   });
 
   it('before the first tick: nothing was started, and no state is reported', () => {
@@ -574,7 +606,7 @@ describe('JoinFlow: cancel', () => {
     w.hostOn(w.phone('00:01'));
     w.start();
     while (w.dials.length === 0) w.run(5);
-    w.rooms.at(-1)!.onChange(() => w.flow.cancel());
+    w.rooms.at(-1)!.onChange(() => w.cancel());
     w.expectQuiet();
     expect(w.kinds()).toEqual(['searching', 'connecting']);
   });

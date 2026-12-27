@@ -10,7 +10,8 @@ import { createFakeWorld } from '../../transport/fake/FakeNearby';
 import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
 import type { ProfileName } from '../../transport/fake/profiles';
 import { VirtualScheduler } from '../../transport/fake/scheduler';
-import type { Nearby } from '../../transport/Nearby';
+import type { Nearby, PeerConnector } from '../../transport/Nearby';
+import type { Transport } from '../../transport/Transport';
 import { fingerToField, NO_FINGER, NO_FRAME, UNITS_PADDLE_HALF, UNITS_W, unpackFrame } from '../pong/field';
 import { HOST_GONE_MS, ShellHost } from '../shell/shellHost';
 import type { ShellCommand, ShellView, ShellWorld } from '../shell/shellTypes';
@@ -115,12 +116,35 @@ function neighbourhood(o: { seed?: number; profile?: ProfileName } = {}) {
   return { sched, world, app, run, until, link: () => world.link('00:01', '00:02') };
 }
 
+/** A radio that takes `ms` to notice that a link was closed. */
+function slowToClose(phone: Nearby, sched: VirtualScheduler, ms: number): Nearby {
+  const slow = (t: Transport): Transport => {
+    let was = t.state();
+    let until = 0;
+    return {
+      connect: () => t.connect(),
+      disconnect: () => {
+        if (t.state() !== 'disconnected') [was, until] = [t.state(), sched.now() + ms];
+        t.disconnect();
+      },
+      send: (b) => t.send(b),
+      isWritable: () => t.isWritable(),
+      state: () => (sched.now() < until ? was : t.state()),
+      onReceive: (cb) => t.onReceive(cb),
+      onStateChange: (cb) => t.onStateChange(cb),
+      onWritable: (cb) => t.onWritable(cb),
+    };
+  };
+  const connector = (c: PeerConnector): PeerConnector => ({ open: () => slow(c.open()), dispose: () => c.dispose() });
+  return { ...phone, listen: () => connector(phone.listen()), dial: (address) => connector(phone.dial(address)) };
+}
+
 /** Two apps, the first hosting, both in its lobby. */
-function pair(o?: Parameters<typeof neighbourhood>[0]) {
+function pair(o: Parameters<typeof neighbourhood>[0] & { closeMs?: number } = {}) {
   const n = neighbourhood(o);
   const hostPhone = n.world.phone('Host', '00:01');
   const guestPhone = n.world.phone('Guest', '00:02');
-  const a = n.app(hostPhone, 1);
+  const a = n.app(o.closeMs === undefined ? hostPhone : slowToClose(hostPhone, n.sched, o.closeMs), 1);
   const b = n.app(guestPhone, 2);
   a.send({ type: 'profile', nickname: 'Ayşe', powerSave: false });
   b.send({ type: 'profile', nickname: 'Işıl', powerSave: true });
@@ -257,6 +281,29 @@ describe('finding each other', () => {
     expect(s.view().hosts).toEqual([]);
   });
 
+  it('stops a scan that was called off while it was starting', () => {
+    for (const how of ['stop', 'dispose'] as const) {
+      const n = neighbourhood();
+      let stops = 0;
+      const phone: Nearby = {
+        ...n.world.phone('Guest', '00:02'),
+        scan: (onAd) => {
+          onAd({ advert: encodeAdvert({ code: 'AAAA', nameHash: 1 }), nickname: 'Ece' });
+          return () => void stops++;
+        },
+      };
+      const s = n.app(phone, 2);
+      s.onView = (v) => {
+        if (v.hosts.length === 0) return;
+        if (how === 'stop') s.send('stop');
+        else s.host.dispose();
+      };
+      s.send('scan');
+      expect([stops, n.sched.pending()], how).toEqual([1, 0]);
+      if (how === 'stop') expect(s.view()).toMatchObject({ mode: 'idle', hosts: [] });
+    }
+  });
+
   it('an error ends hosting, scanning or joining with its reason', () => {
     const n = neighbourhood();
     const phone = n.world.phone('Host', '00:01');
@@ -287,13 +334,18 @@ describe('finding each other', () => {
     expect(s.view()).toMatchObject({ mode: 'idle', ticket: null, problem: 'bluetooth_off' });
   });
 
-  it('a problem is cleared by the next command', () => {
+  it('a problem stays until a command takes effect; stop dismisses it', () => {
     const n = neighbourhood();
     const phone = n.world.phone('Host', '00:01');
     const s = n.app(phone, 1);
     phone.fail('unsupported');
     s.send('host');
     s.send({ type: 'profile', nickname: 'Ece', powerSave: true });
+    expect(s.view().problem).toBe('unsupported');
+    // Tapped just before the room was gone, for example.
+    for (const c of ['make_visible', 'start', 'next_round', 'rematch', 'to_lobby', 'retry', 'leave']) s.send(c);
+    s.send({ type: 'pick', gameId: PONG_ID, bestOf: 5 });
+    s.send({ type: 'move', intent: { cell: 1 } });
     expect(s.view().problem).toBe('unsupported');
     s.send('stop');
     expect(s.view().problem).toBeNull();
@@ -574,6 +626,41 @@ describe('losing each other', () => {
     expect(open).toBe(0);
   });
 
+  it('nor does it on a radio that is slow to report a closed link', () => {
+    const p = pair({ closeMs: 50 });
+    p.a.send('leave');
+    p.a.send('host');
+    p.a.send('stop');
+    p.run(1000);
+    expect(p.b.view()).toMatchObject({ mode: 'idle', problem: { kind: 'peer_left' } });
+    expect(p.sched.pending()).toBe(0);
+  });
+
+  it('calling off a join at any moment never leaves the host waiting for us to come back', () => {
+    let told = 0;
+    for (let ms = 0; ; ms += 10) {
+      const n = neighbourhood();
+      const a = n.app(n.world.phone('Host', '00:01'), 1);
+      const b = n.app(n.world.phone('Guest', '00:02'), 2);
+      a.send('host');
+      n.run(200); // visible by now
+      b.send({ type: 'join', ticket: a.view().ticket! });
+      n.run(ms);
+      if (b.view().mode === 'room') break;
+      b.send('stop');
+      expect(b.view()).toMatchObject({ mode: 'idle', problem: null });
+      n.run(6000);
+      const { mode, problem } = a.view();
+      if (mode === 'idle') {
+        expect(problem).toEqual({ kind: 'peer_left' });
+        told++;
+      } else expect(mode, `stopped after ${ms} ms`).toBe('hosting');
+      a.host.dispose();
+      expect(n.sched.pending()).toBe(0);
+    }
+    expect(told).toBeGreaterThan(0);
+  });
+
   it('the goodbye goes out while the player already hosts again', () => {
     const p = pair();
     p.a.send('leave');
@@ -827,6 +914,19 @@ describe('the loop', () => {
     p.run(100);
     p.b.send('stop');
     expect(p.sched.pending()).toBe(0);
+  });
+
+  it('shows no frame after dispose(), also when a screen disposes from onView', () => {
+    const s = hosting();
+    start(s, PONG_ID);
+    let shown = -1;
+    s.onView = () => {
+      s.host.dispose();
+      shown = s.frames.length;
+    };
+    s.run(60_000); // a point at the latest
+    expect(shown).toBeGreaterThan(0);
+    expect(s.frames).toHaveLength(shown);
   });
 
   it('dispose() leaves no timers in the world, whatever was going on', () => {

@@ -47,6 +47,11 @@ export interface Nearby {
   /** Host side: connect() on the transport means "wait for a caller", without a time limit. */
   listen(): PeerConnector;
   dial(address: string): PeerConnector;
-  /** Shows Android's "make visible" dialog. Reports for how many ms the phone is visible now; 0 if refused. */
+  /**
+   * Shows Android's "make visible" dialog. Reports for how many ms the phone is
+   * visible now; 0 if refused. It must report exactly once, also when the dialog
+   * is dismissed or lost (0 then): nothing above has a timeout for it, and until
+   * the answer the player is not offered to ask again.
+   */
   makeVisible(onResult: (visibleMs: number) => void): void;
 }

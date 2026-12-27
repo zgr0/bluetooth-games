@@ -219,7 +219,7 @@ class SimulatedFriend implements Watcher {
   }
 
   private join(): void {
-    this.flow?.cancel();
+    this.flow?.cancel()?.dispose();
     this.flow = new JoinFlow({
       nearby: this.phone,
       ticket: this.ticket!,
@@ -264,7 +264,7 @@ class SimulatedFriend implements Watcher {
 
   private drop(): void {
     this.phone.stopAdvertising();
-    this.flow?.cancel();
+    this.flow?.cancel()?.dispose();
     this.room?.dispose();
     this.flow = null;
     this.room = null;
