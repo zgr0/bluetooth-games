@@ -129,11 +129,12 @@ export class RoomCodec {
 
   /**
    * Decode `bytes[offset .. offset+length)`. Null for an unknown type, a wrong
-   * length or an out-of-range field. Never throws. Allocates: lobby traffic is rare.
+   * length, too few bytes or an out-of-range field. Never throws. Allocates: lobby traffic is rare.
    */
   decode(bytes: Uint8Array, offset: number, length: number): RoomMsg | null {
     if (length < 1) return null;
     const b = bytes.subarray(offset, offset + length);
+    if (b.length !== length) return null;
     switch (b[0]) {
       case RoomMsgType.ROOM_HELLO: {
         if (length < HELLO_HEAD) return null;

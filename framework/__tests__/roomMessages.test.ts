@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { MAX_RELIABLE_DATA } from '../../protocol/constants';
 import { utf8Encode } from '../../protocol/joinTicket';
+import { Xorshift32 } from '../../transport/fake/prng';
 import { MsgType } from '../match/messages';
 import { cutNickname, isRoomMessage, RefuseReason, RoomCodec, RoomMsgType } from '../room/roomMessages';
 
@@ -77,6 +78,31 @@ describe('lobby messages', () => {
       expect(decode([...good, 0])).toBeNull();
       expect(decode(good.slice(0, -1))).toBeNull();
     }
+  });
+
+  it('refuses a length that runs past the end of the buffer', () => {
+    for (const good of [[0x41, 1], [0x45, 1], [0x46, 1], hello([0x61])]) {
+      const cut = Uint8Array.from(good.slice(0, -1));
+      expect(c.decode(cut, 0, good.length)).toBeNull();
+      expect(c.decode(Uint8Array.from([0, ...good]), 2, good.length)).toBeNull();
+    }
+  });
+
+  it('never throws on random bytes', () => {
+    const rng = new Xorshift32(7);
+    let accepted = 0;
+    for (let i = 0; i < 5000; i++) {
+      const bytes = Uint8Array.from({ length: rng.range(0, 40) }, () => rng.nextU32() & 0xff);
+      // Mostly real types, or nearly everything would stop at the first byte.
+      if (bytes.length > 0 && i % 8 !== 0) bytes[0] = rng.range(0x40, 0x48);
+      if (bytes.length > 11 && i % 2 === 0) bytes.set([0x41, 0x42, 0x43, 0x44, 1, 2, 3, 4, 0, bytes.length - 11], 1);
+      const offset = rng.range(0, 3);
+      const length = i % 3 === 0 ? rng.range(0, 45) : Math.max(0, bytes.length - offset);
+      expect(() => {
+        if (c.decode(bytes, i % 2 === 0 ? 0 : offset, i % 2 === 0 ? bytes.length : length)) accepted++;
+      }).not.toThrow();
+    }
+    expect(accepted).toBeGreaterThan(100); // the bytes got past the first checks
   });
 
   it('refuses out-of-range fields', () => {

@@ -26,6 +26,15 @@ export function matchSeed(sessionSeed: number, matchNo: number): number {
  *
  * Create it while the session is established. The Room drops the controller
  * once `closed()` is true.
+ *
+ * Rules for the caller:
+ * - Close the old port before MATCH_READY or MATCH_START goes out, and before
+ *   creating the next port. The GAME gate only works in that order.
+ * - Subscribe to the session, onFailed above all, before creating the first
+ *   port. Disposing a port inside a session callback makes the session skip the
+ *   listener after it.
+ * - A match can end without a BYE (`byePassed()` is false). The link stays up,
+ *   so the friend cannot see that end: the caller must tell it, or hang up.
  */
 export class MatchPort implements RealtimeSession {
   readonly clockSync: ClockSync;
@@ -34,6 +43,7 @@ export class MatchPort implements RealtimeSession {
   /** A MATCH_START has passed, so GAME frames now belong to this match. */
   private started = false;
   private sentPayload = false;
+  private byePassed_ = false;
   private readonly reliableListeners: ReliableListener[] = [];
   private readonly subs: Unsubscribe[] = [];
 
@@ -50,7 +60,7 @@ export class MatchPort implements RealtimeSession {
   /** The room hands over every reliable message that is not a lobby message. */
   deliver(bytes: Uint8Array, offset: number, length: number): void {
     if (this.closed_) return;
-    if (length > 0 && bytes[offset] === MsgType.MATCH_START) this.started = true;
+    if (length > 0) this.note(bytes[offset]!);
     for (const cb of this.reliableListeners) {
       cb(bytes, offset, length);
       // The listener may have ended the match.
@@ -60,6 +70,11 @@ export class MatchPort implements RealtimeSession {
 
   closed(): boolean {
     return this.closed_;
+  }
+
+  /** A BYE went out or came in, so both phones know that this match is over. */
+  byePassed(): boolean {
+    return this.byePassed_;
   }
 
   /** Close, and stop listening to the session. */
@@ -129,6 +144,7 @@ export class MatchPort implements RealtimeSession {
     );
   }
 
+  /** Once closed, the bytes are discarded: they would reach the next match. */
   setGamePayload(bytes: Uint8Array): Result<void, { readonly kind: 'too_large' }> {
     if (this.closed_) return OK_VOID;
     this.sentPayload = true;
@@ -138,12 +154,18 @@ export class MatchPort implements RealtimeSession {
   sendReliable(bytes: Uint8Array): Result<number, SendError> {
     if (this.closed_) return E_CLOSED;
     const r = this.session.sendReliable(bytes);
-    if (r.ok && bytes[0] === MsgType.MATCH_START) this.started = true;
+    if (r.ok) this.note(bytes[0]!);
     return r;
   }
 
   pendingReliable(): number {
     return this.session.pendingReliable();
+  }
+
+  /** A match message of this type has passed, in either direction. */
+  private note(type: number): void {
+    if (type === MsgType.MATCH_START) this.started = true;
+    else if (type === MsgType.BYE) this.byePassed_ = true;
   }
 
   private track(off: Unsubscribe): Unsubscribe {

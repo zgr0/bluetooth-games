@@ -288,16 +288,32 @@ reason outside 1..3, `nickLen` over 24, a code outside the join code alphabet
 (more than the 1, 2 or 3 wins that decide a best of 1, 3 or 5, or both sides at
 that number).
 
+A refused message ends the room as `bad_message`, and so does one the sender's
+role may never send: GAME_PICK, MATCH_OPEN or ROOM_REFUSE (wrong_code, busy)
+from the guest, MATCH_READY or ROOM_REFUSE (game_mismatch) from the host. The
+receiver answers with ROOM_BYE. A legal message that comes too late is ignored.
+
 - **Hello.** The guest sends ROOM_HELLO once the session is established. The
   host checks it and answers with its own ROOM_HELLO, or with ROOM_REFUSE.
+- **clientId** identifies the sending phone, not a connection. It stays the same
+  when that phone connects again, so the host can tell its friend coming back
+  from a stranger with the same code.
+- **matchNo** numbers the matches of a room. It wraps from 255 to 0 and is only
+  ever compared for equality. MATCH_READY repeats the number of the MATCH_OPEN it
+  answers. SERIES_REMATCH names the match that has just been finished, not the
+  one it asks for.
 - **Game mismatch.** ROOM_REFUSE(game_mismatch) is the guest's answer to a
   MATCH_OPEN it cannot play.
 - **Decided series.** A MATCH_OPEN whose wins already decide the series means
   "show the result": no match is opened and no MATCH_READY is sent.
-- **Nickname.** At most 24 bytes of UTF-8, cut between code points, without
-  control characters (below U+0020, and U+007F) or surrounding spaces. The
-  receiver does not refuse a nickname: it cleans it the same way, after reading
-  any invalid UTF-8 as U+FFFD.
+- **Nickname.** At most 24 bytes of UTF-8. The sender cleans it in this order:
+  remove control characters (below U+0020, and U+007F); remove leading and
+  trailing whitespace, meaning everything JavaScript's `trim()` removes (Unicode
+  spaces, line separators and U+FEFF included); cut between code points at the
+  first one that does not fit; remove trailing whitespace and U+200D (zero-width
+  joiner) left at the end. The receiver does not refuse a nickname: it drops a
+  leading byte order mark, reads invalid UTF-8 as U+FFFD, and cleans the result
+  the same way.
 
 ## Realtime inputs (GAME payload)
 
@@ -343,6 +359,8 @@ header; they are u16 and wrap (`unwrapTick`).
   match with BYE desync.
 - After the round ends, both phones keep sending these payloads until the next
   round begins: the peer may still need our last inputs to finish the same round.
+- An **empty** GAME payload may follow the end of a match. It takes the place of a
+  payload that was still waiting to be sent. The receiver ignores it.
 - `bad_message`: a wrong length, an unknown flag, `count` > 38, inputs that skip a
   tick or lie 32 or more ticks ahead of the receiver, or a `need` beyond what the
   receiver has sent.

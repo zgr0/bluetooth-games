@@ -213,6 +213,54 @@ describe('MatchPort', () => {
     }
   });
 
+  it('closing an old port late costs the new match one payload at most, and it plays on', () => {
+    let lost = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      const m = realtime(seed);
+      const old = new MatchPort(m.guest.session, 0);
+      old.setGamePayload(Uint8Array.of(9)); // so that close() has something to replace
+      m.run(1000);
+      m.openMatch(1);
+      const confirmed = (n: number) => () => m.phones.every((p) => p.match!.ctl.stats().confirmed >= n);
+      expect(m.runUntil(confirmed(60), 10_000)).toBe(true);
+
+      let empty = 0;
+      m.host.session.onGame((_b, _off, len) => {
+        if (len === 0) empty++;
+      });
+      // Close it at the worst moment: the new match's payload is set but not sent.
+      const port = m.guest.port!;
+      const set = port.setGamePayload.bind(port);
+      port.setGamePayload = (bytes) => {
+        const r = set(bytes);
+        old.close();
+        return r;
+      };
+      expect(m.runUntil(confirmed(400), 20_000)).toBe(true);
+      expect(old.closed()).toBe(true);
+      expect(empty).toBeLessThanOrEqual(1);
+      lost += empty;
+      for (const p of m.phones) expect(p.match!.ctl.snapshot().phase).toEqual({ kind: 'playing', round: 0 });
+    }
+    expect(lost).toBeGreaterThan(0); // it did happen; a PING can take the frame instead
+  });
+
+  it('byePassed() tells whether the friend knows about the end', () => {
+    const m = turns();
+    m.openMatch(1);
+    expect(m.runUntil(() => m.guest.match!.snapshot().phase.kind === 'playing', 5000)).toBe(true);
+    expect(m.phones.map((p) => p.port!.byePassed())).toEqual([false, false]);
+    m.guest.match!.leave();
+    m.run(500);
+    expect(m.phones.map((p) => p.port!.byePassed())).toEqual([true, true]); // sent, received
+
+    m.openMatch(2);
+    while (m.guest.session.sendReliable(new RoomCodec().status(false)).ok);
+    m.guest.match!.leave();
+    expect(m.guest.port!.closed()).toBe(true);
+    expect(m.guest.port!.byePassed()).toBe(false); // refused
+  });
+
   it('a session failure reaches the controller as { kind: \'session\' }', () => {
     const m = turns();
     m.openMatch(1);
