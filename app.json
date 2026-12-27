@@ -10,7 +10,7 @@
     "plugins": [
       "./plugins/withShortObjectPaths",
       ["expo-camera", { "recordAudioAndroid": false }],
-      ["expo-audio", { "recordAudioAndroid": false }],
+      ["expo-audio", { "recordAudioAndroid": false, "enableBackgroundPlayback": false }],
       "expo-localization"
     ],
     "android": {
