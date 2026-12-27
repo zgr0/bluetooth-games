@@ -175,7 +175,7 @@ describe('Handshake under loss', () => {
 describe('Handshake edge cases', () => {
   it('REJECT reasons map to failures', () => {
     const reasons: [number, unknown][] = [
-      [RejectReason.VERSION, { kind: 'version_mismatch', localVersion: PROTOCOL_VERSION, remoteVersion: 4 }],
+      [RejectReason.VERSION, { kind: 'version_mismatch', localVersion: PROTOCOL_VERSION, remoteVersion: PROTOCOL_VERSION + 1 }],
       [RejectReason.ROLE_CONFLICT, { kind: 'role_conflict' }],
       [RejectReason.SEED_MISMATCH, { kind: 'seed_mismatch' }],
       [99, { kind: 'rejected', reason: 99 }],
@@ -183,7 +183,7 @@ describe('Handshake edge cases', () => {
     for (const [reason, failure] of reasons) {
       const h = hs(RoleIntent.HOST, [1]);
       h.start(0);
-      h.onPacket(packet({ type: PacketType.REJECT, seq: 0, tick: 0, reason, senderVersion: 4 }), 0);
+      h.onPacket(packet({ type: PacketType.REJECT, seq: 0, tick: 0, reason, senderVersion: PROTOCOL_VERSION + 1 }), 0);
       expect(h.failure()).toEqual(failure);
       expect(h.poll(0, new Uint8Array(MAX_FRAME), 0, 0)).toBe(0); // no REJECT back to a REJECT
     }

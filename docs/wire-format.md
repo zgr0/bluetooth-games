@@ -1,6 +1,6 @@
 # Wire format
 
-Protocol version: **3**
+Protocol version: **4**
 
 Any change to what the encoder writes must bump `PROTOCOL_VERSION`
 (`protocol/constants.ts`) and update this file in the same commit
@@ -90,8 +90,8 @@ frame per pump, so messages below are always separate frames.
 
 ```
 A (intent host)                         B (intent guest)
-  HELLO(v3, host, nonceA)  ───────►
-                           ◄───────  HELLO(v3, guest, nonceB)
+  HELLO(v4, host, nonceA)  ───────►
+                           ◄───────  HELLO(v4, guest, nonceB)
   [roles settled: A host]                [roles settled: B guest]
   WELCOME(seed)            ───────►
                            ◄───────  READY(seed)          B established
@@ -213,7 +213,9 @@ Version 2 puts the framework's match protocol on the wire. These messages
 travel as the `data` of RELIABLE frames (ordered, ACKed, ≤ 91 bytes) and are
 encoded/decoded by `framework/match/messages.ts`, pinned by
 `framework/__tests__/messages.test.ts`. The protocol layer treats them as
-opaque bytes. Byte 0 is the message type; big-endian as everywhere else.
+opaque bytes. Byte 0 is the message type; big-endian as everywhere else. A first
+byte of 0x40 or higher is a lobby message (next section); anything lower goes to
+the running match.
 
 | id   | type        | body after the type byte                                  | total | sent by |
 |------|-------------|-----------------------------------------------------------|-------|---------|
@@ -260,6 +262,42 @@ COMMIT reaching the host) or a MATCH_START for a round out of sequence.
   after 30 ticks); the receiver keeps pumping a few ticks so the ACK goes out,
   then hangs up. A peer that just vanishes is reported as a session failure
   instead.
+
+## Lobby messages (RELIABLE payload)
+
+Version 4 adds the lobby: who the two players are, which game they play and the
+best-of-N series. The messages share the reliable channel with the framework
+messages above and are encoded/decoded by `framework/room/roomMessages.ts`,
+pinned by `framework/__tests__/roomMessages.test.ts`.
+
+| id   | type           | body after the type byte                                                                 | total  | sent by |
+|------|----------------|------------------------------------------------------------------------------------------|--------|---------|
+| 0x40 | ROOM_HELLO     | code 4 ASCII · clientId u32 · flags u8 (bit 0: power saver) · nickLen u8 · nick UTF-8 0..24 | 11..35 | both    |
+| 0x41 | ROOM_REFUSE    | reason u8: 1 = wrong_code, 2 = busy, 3 = game_mismatch                                    | 2      | both    |
+| 0x42 | ROOM_STATUS    | flags u8 (bit 0: power saver)                                                             | 2      | both    |
+| 0x43 | GAME_PICK      | gameId u8 · bestOf u8                                                                     | 3      | host    |
+| 0x44 | MATCH_OPEN     | matchNo u8 · gameId u8 · gameVersion u8 · bestOf u8 · winsHost u8 · winsGuest u8          | 7      | host    |
+| 0x45 | MATCH_READY    | matchNo u8                                                                                | 2      | guest   |
+| 0x46 | SERIES_REMATCH | matchNo u8                                                                                | 2      | both    |
+| 0x47 | ROOM_BYE       | —                                                                                         | 1      | both    |
+
+A lobby message is refused if its type is unknown, its length differs from the
+table, or a field is out of range: unknown flag bits, `bestOf` not 1, 3 or 5, a
+reason outside 1..3, `nickLen` over 24, a code outside the join code alphabet
+(see Advertisement and QR code), or win counts that `bestOf` cannot produce
+(more than the 1, 2 or 3 wins that decide a best of 1, 3 or 5, or both sides at
+that number).
+
+- **Hello.** The guest sends ROOM_HELLO once the session is established. The
+  host checks it and answers with its own ROOM_HELLO, or with ROOM_REFUSE.
+- **Game mismatch.** ROOM_REFUSE(game_mismatch) is the guest's answer to a
+  MATCH_OPEN it cannot play.
+- **Decided series.** A MATCH_OPEN whose wins already decide the series means
+  "show the result": no match is opened and no MATCH_READY is sent.
+- **Nickname.** At most 24 bytes of UTF-8, cut between code points, without
+  control characters (below U+0020, and U+007F) or surrounding spaces. The
+  receiver does not refuse a nickname: it cleans it the same way, after reading
+  any invalid UTF-8 as U+FFFD.
 
 ## Realtime inputs (GAME payload)
 
@@ -321,7 +359,8 @@ A ticket is a **join code** and a **name hash**.
 - Join code: 4 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no `I`, `O`,
   `0`, `1`).
 - Name hash: FNV-1a 32 (offset basis `0x811c9dc5`, prime `0x01000193`) over the
-  UTF-8 bytes of the host's Bluetooth name.
+  UTF-8 bytes of the host's Bluetooth name. An unpaired surrogate is encoded as
+  U+FFFD (`ef bf bd`), because Kotlin's default differs.
 
 BLE advert payload, 9 bytes:
 
@@ -369,3 +408,4 @@ the bytes on the wire, so none required a version bump.
 | 1       | first wire format: framing, 10 packet types, handshake, reliable channel, PING/PONG clock sync |
 | 2       | framework match messages inside RELIABLE (MATCH_START, MOVE_REQ, COMMIT, MOVE_NACK, REMATCH_REQ, BYE); frames unchanged. v1 builds would connect and never answer MATCH_START, so they are refused at the handshake |
 | 3       | realtime games: MATCH_START gains `startAt` (8 → 12 bytes), GAME payload layout defined (inputs, acks, hashes); frames unchanged |
+| 4       | lobby messages inside RELIABLE (ROOM_HELLO, ROOM_REFUSE, ROOM_STATUS, GAME_PICK, MATCH_OPEN, MATCH_READY, SERIES_REMATCH, ROOM_BYE); frames unchanged. A v3 build would connect and never answer ROOM_HELLO, so it is refused at the handshake |

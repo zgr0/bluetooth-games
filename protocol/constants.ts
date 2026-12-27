@@ -9,8 +9,12 @@
  *
  * v3: realtime games. MATCH_START carries the shared start time, and GAME
  * payloads have a defined layout (framework/match/inputPacket.ts).
+ *
+ * v4: lobby messages (nickname, game choice, series) inside RELIABLE payloads
+ * (framework/room/roomMessages.ts). A v3 build would connect and never answer
+ * ROOM_HELLO.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** 'B','T' — lets a HELLO from a non-peer be told apart from a version mismatch. */
 export const MAGIC_0 = 0x42;
