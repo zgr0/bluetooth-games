@@ -1,15 +1,14 @@
-import { RoleIntent } from '../../protocol/constants';
-import { ProtocolSession, type SessionFailure } from '../../protocol/session';
+import type { ProtocolSession, SessionFailure } from '../../protocol/session';
 import type { PeerConnector } from '../../transport/Nearby';
-import type { Clock, Transport, Unsubscribe } from '../../transport/Transport';
+import type { Clock, Unsubscribe } from '../../transport/Transport';
 import type { AnyGameModule, PlayerIndex } from '../gameModule';
 import type { EndReason } from '../match/lobbyFsm';
 import { MatchController } from '../match/matchController';
-import { BYE_ACK_TIMEOUT_TICKS, PEER_BYE_LINGER_TICKS } from '../match/matchLifecycle';
 import { ByeReason, MessageCodec } from '../match/messages';
 import { RealtimeController } from '../match/realtimeController';
 import { linkStage, type LinkStage } from './linkStage';
 import { MatchPort } from './matchPort';
+import { RoomLink } from './roomLink';
 import { isRoomMessage, RefuseReason, RoomCodec, RoomMsgType, type RoomMsg } from './roomMessages';
 import { applyResult, newSeries, type BestOf, type Series } from './series';
 
@@ -71,8 +70,6 @@ type Opening = { readonly game: AnyGameModule; readonly series: Series };
 const NO_REMATCH = { local: false, peer: false } as const;
 const PEER_LEFT_MATCH = { kind: 'peer_left_match' } as const;
 const GAME_MISMATCH = { kind: 'game_mismatch' } as const;
-/** For a session we close because the friend has stopped confirming messages, or never said hello. */
-const UNRESPONSIVE: SessionFailure = { kind: 'peer_unresponsive' };
 
 /**
  * The link to the friend, from the first call to the goodbye: lobby, matches
@@ -96,16 +93,9 @@ export class Room {
   private lastTick = 0;
 
   // --- the link ---
-  private session_: ProtocolSession | null = null;
-  private transport: Transport | null = null;
-  /** Set by the session, handled by the next update. */
-  private lost: SessionFailure | null = null;
-  /** -1: no hang-up scheduled. Once it is, the peer is no longer listened to. */
-  private hangupFrom = -1;
-  private hangupMin = 0;
-  private hangupMax = 0;
-  /** Tick by which the other side must have said a proper hello. -1: no session is established. */
-  private helloBy = -1;
+  private readonly link: RoomLink;
+  /** Tick by which the other side must have said a proper hello. Counts while the session is established. */
+  private helloBy = 0;
   private powerSave: boolean;
   /** What the friend was last told; null until our hello is out. */
   private toldPowerSave: boolean | null = null;
@@ -136,7 +126,14 @@ export class Room {
       end: null,
     };
     this.shown = this.v;
-    this.openSession();
+    this.link = new RoomLink(cfg, {
+      established: () => {
+        this.helloBy = this.lastTick + HELLO_TIMEOUT_TICKS;
+        if (this.me === 1) this.sendHello();
+      },
+      reliable: (b, off, len) => this.onReliable(b, off, len),
+    });
+    this.link.open();
   }
 
   // --- driving -------------------------------------------------------------------
@@ -146,23 +143,21 @@ export class Room {
     try {
       this.update(tick);
     } finally {
-      this.session_?.pump(tick);
+      this.link.session()?.pump(tick);
     }
   }
 
   private update(tick: number): void {
     this.lastTick = tick;
-    if (this.session_ === null) return;
+    if (this.link.session() === null) return;
 
-    if (this.lost !== null) {
-      const f = this.lost;
-      this.lost = null;
-      this.sessionGone(f);
-    }
-    this.hangUpWhenDue(this.session_);
-    this.releaseSession();
+    const lost = this.link.update(tick);
+    if (lost !== null) this.sessionGone(lost);
+    this.link.tidy();
+    if (this.link.session() === null && this.v.stage === 'connecting') this.link.open(); // only a host gets here
     try {
-      if (this.session_ !== null && this.v.stage !== 'ended') this.updateLive(this.session_, tick);
+      const s = this.link.session();
+      if (s !== null && this.v.stage !== 'ended') this.updateLive(s, tick);
     } finally {
       this.publish();
     }
@@ -171,7 +166,7 @@ export class Room {
   /** What belongs to the link comes first: a game that throws must not hide it from the player. */
   private updateLive(s: ProtocolSession, tick: number): void {
     if (this.v.stage === 'connecting') {
-      if (this.helloBy >= 0 && tick >= this.helloBy) this.hangUp();
+      if (s.state() === 'established' && tick >= this.helloBy) this.hangUp();
       // How well we hear a caller who may be anyone is no news for the player.
       if (this.me === 0) return;
     }
@@ -258,9 +253,7 @@ export class Room {
     this.listeners.length = 0;
     this.opening = null;
     this.dropMatch();
-    this.session_?.close();
-    this.session_ = null;
-    this.cfg.connector.dispose();
+    this.link.dispose();
   }
 
   // --- reading -------------------------------------------------------------------
@@ -285,48 +278,16 @@ export class Room {
 
   /** Null when there is nothing left to tick for. */
   session(): ProtocolSession | null {
-    return this.session_;
+    return this.link.session();
   }
 
   // --- the link --------------------------------------------------------------------
 
-  private openSession(): void {
-    const transport = this.cfg.connector.open();
-    const s = new ProtocolSession({
-      transport,
-      clock: this.cfg.clock,
-      roleIntent: this.me === 0 ? RoleIntent.HOST : RoleIntent.GUEST,
-      entropy: this.cfg.entropy,
-    });
-    this.transport = transport;
-    this.session_ = s;
-    this.lost = null;
-    this.hangupFrom = -1;
-    this.helloBy = -1;
-    this.toldPowerSave = null;
-    // Before any MatchPort exists, so the Room never misses an event because a
-    // port was disposed in the middle of it. For the same reason a failure is
-    // only noted here: handling it disposes the port.
-    s.onFailed((f) => {
-      this.lost = f;
-    });
-    s.onEstablished(() => {
-      this.helloBy = this.lastTick + HELLO_TIMEOUT_TICKS;
-      if (this.me === 1) this.sendHello();
-    });
-    s.onReliable((b, off, len) => this.onReliable(b, off, len));
-    s.start();
-    if (!transport.connect().ok) {
-      this.lost = { kind: 'connect_failed' };
-      s.close();
-    }
-  }
-
   /** The one place that decides what a lost session means. */
   private sessionGone(failure: SessionFailure): void {
     if (this.v.stage === 'ended') return;
-    // Whoever that was, it was not the friend yet: releaseSession() listens
-    // again. A version mismatch is the exception, because the player can fix it.
+    // Whoever that was, it was not the friend yet: update() listens again. A
+    // version mismatch is the exception, because the player can fix it.
     if (this.v.stage === 'connecting' && this.me === 0 && failure.kind !== 'version_mismatch') return;
     this.finish({ kind: 'session', failure }, false);
   }
@@ -336,35 +297,7 @@ export class Room {
    * hello came. Closing the link is the only thing the other side will notice.
    */
   private hangUp(): void {
-    this.session_?.close();
-    // It may have failed by itself since the last tick.
-    this.sessionGone(this.lost ?? UNRESPONSIVE);
-  }
-
-  private hangUpLater(minTicks: number, maxTicks: number): void {
-    this.hangupFrom = this.lastTick;
-    this.hangupMin = minTicks;
-    this.hangupMax = maxTicks;
-  }
-
-  private hangUpWhenDue(s: ProtocolSession): void {
-    if (this.hangupFrom < 0) return;
-    const waited = this.lastTick - this.hangupFrom;
-    if (waited >= this.hangupMin && (s.pendingReliable() === 0 || waited >= this.hangupMax)) s.close();
-  }
-
-  /**
-   * Let go of a session that is over. A failed one may still be writing its
-   * REJECT, which tells the other phone why, so wait for the transport.
-   */
-  private releaseSession(): void {
-    const st = this.session_?.state();
-    if (st !== 'failed' && st !== 'closed') return;
-    const t = this.transport!.state();
-    if (t === 'connected' || t === 'connecting') return;
-    this.session_ = null;
-    this.transport = null;
-    if (this.v.stage === 'connecting') this.openSession(); // only a host gets here
+    this.sessionGone(this.link.hangUp());
   }
 
   /** End the room. `bye`: the friend does not know yet. */
@@ -372,22 +305,13 @@ export class Room {
     this.opening = null;
     this.dropMatch();
     this.set({ stage: 'ended', end });
-    const s = this.session_;
-    if (s === null) return;
-    // Hanging up already, or failed and writing its REJECT: let it finish.
-    if (this.hangupFrom < 0 && s.state() !== 'failed') {
-      if (s.state() !== 'established') s.close();
-      else if (!bye) this.hangUpLater(PEER_BYE_LINGER_TICKS, PEER_BYE_LINGER_TICKS);
-      else if (s.sendReliable(this.codec.bye()).ok) this.hangUpLater(0, BYE_ACK_TIMEOUT_TICKS);
-      else s.close();
-    }
-    this.releaseSession();
+    this.link.end(bye ? this.codec.bye() : null);
   }
 
   // --- messages ----------------------------------------------------------------------
 
   private trySend(bytes: Uint8Array): boolean {
-    return this.session_ !== null && this.session_.sendReliable(bytes).ok;
+    return this.link.session()?.sendReliable(bytes).ok === true;
   }
 
   /** For a message the friend waits for: without it, only a closed link can help. */
@@ -406,7 +330,7 @@ export class Room {
   private onReliable(bytes: Uint8Array, offset: number, length: number): void {
     // Messages that waited for a lost one arrive together with it, also behind
     // the one that made us hang up.
-    if (this.v.stage === 'ended' || this.hangupFrom >= 0 || this.session_?.state() !== 'established') return;
+    if (this.v.stage === 'ended' || this.link.hangingUp() || this.link.session()?.state() !== 'established') return;
     if (length > 0 && !isRoomMessage(bytes[offset]!)) {
       // Without an open port it is the rest of a match we have already left.
       this.port?.deliver(bytes, offset, length);
@@ -491,8 +415,8 @@ export class Room {
     if (m.code !== this.cfg.code) {
       if (this.me === 1) return this.finish({ kind: 'wrong_host' }, true);
       // Not our friend. Say so, hang up, and wait for the next caller.
-      if (this.trySend(this.codec.refuse(RefuseReason.WRONG_CODE))) this.hangUpLater(0, BYE_ACK_TIMEOUT_TICKS);
-      else this.session_?.close();
+      if (this.trySend(this.codec.refuse(RefuseReason.WRONG_CODE))) this.link.hangUpWhenHeard();
+      else this.hangUp();
       return;
     }
     this.set({ stage: 'lobby', peer: { nickname: m.nickname, powerSave: m.powerSave } });
@@ -525,7 +449,7 @@ export class Room {
     // The old port must be closed before the new match can send anything.
     this.dropMatch();
     this.opening = null;
-    const port = new MatchPort(this.session_!, this.matchNo);
+    const port = new MatchPort(this.link.session()!, this.matchNo);
     const { game } = o;
     const match: RoomMatch = game.realtime
       ? { kind: 'realtime', game, ctl: new RealtimeController(port, game, this.cfg.clock, { mode: 'rollback' }) }
@@ -609,7 +533,7 @@ export class Room {
   // --- small helpers ---------------------------------------------------------------------
 
   private hostInLobby(): boolean {
-    return this.me === 0 && this.v.stage === 'lobby' && this.opening === null && this.session_ !== null;
+    return this.me === 0 && this.v.stage === 'lobby' && this.opening === null && this.link.session() !== null;
   }
 
   /** The match is alive and between rounds. */
