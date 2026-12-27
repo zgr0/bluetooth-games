@@ -72,6 +72,8 @@ function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<strin
     prepared: [] as boolean[],
     saved,
     show: (_: ShellView) => {},
+    /** Set this to answer the permission dialogs by hand. */
+    request: null as ((list: readonly string[]) => Promise<readonly Answer[]>) | null,
     /** Answer a command as ShellHost does, and as late as from another thread. */
     obeys: false,
   };
@@ -97,6 +99,7 @@ function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<strin
     checkPermissions: async (list) => list.every((x) => p.granted.has(x)),
     requestPermissions: async (list) => {
       p.asked.push(list);
+      if (p.request !== null) return p.request(list);
       if (p.answer === 'granted') for (const x of list) p.granted.add(x);
       return list.map(() => p.answer);
     },
@@ -203,6 +206,40 @@ describe('hosting', () => {
     expect(p.do().route).toMatchObject({ primer: 'visible' });
   });
 
+  it('a permission dialog that never answers does not leave the primer dead', async () => {
+    const p = phone();
+    const answers: ((a: Answer[]) => void)[] = [];
+    // As when Android rebuilds the activity under the dialog: that promise never settles.
+    p.request = (list) => new Promise((r) => answers.push(() => r(list.map(() => 'denied'))));
+    p.do().host();
+    await settle();
+    p.do().primerButton();
+    p.do().primerButton(); // the dialog is up
+    expect(p.asked).toHaveLength(1);
+
+    for (const again of [() => void p.do().back(), () => {}]) {
+      const before = p.asked.length;
+      again();
+      p.do().host();
+      await settle();
+      p.do().primerButton();
+      expect(p.asked).toHaveLength(before + 1);
+    }
+
+    answers[0]!([]); // late: it must neither move the player nor pass for the open dialog's answer
+    await settle();
+    expect(p.do().route).toMatchObject({ step: 'explain' });
+    for (const x of p.asked[0]!) p.granted.add(x);
+    p.do().resumed(); // comes with the dialog's own answer, which decides
+    p.do().primerButton();
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', step: 'explain' });
+    expect(p.asked).toHaveLength(3);
+    answers[2]!([]);
+    await settle();
+    expect(p.do().route).toMatchObject({ primer: 'bluetooth', step: 'denied' });
+  });
+
   it('going elsewhere while a permission is still being looked up counts', async () => {
     const p = phone();
     p.do().host();
@@ -306,6 +343,17 @@ describe('joining', () => {
     p.show(IDLE);
     p.do().back();
     expect([p.at(), p.commands()]).toEqual(['join', ['scan', 'stop', 'scan']]);
+  });
+
+  it('cancelling the search just as the room comes up ends on the list, not on home', async () => {
+    const p = await joining();
+    p.do().joinGame(TICKET);
+    p.do().back();
+    p.show(inRoom({ me: 1 })); // was on its way already
+    p.show({ ...IDLE, mode: 'scanning' }); // the answer to `back`
+    expect([p.at(), p.do().attempt, p.commands().at(-1)]).toEqual(['join', null, 'scan']);
+    p.do().back();
+    expect(p.at()).toBe('home');
   });
 
   it('a room puts the route back to home, so that this is where the player is when it ends', async () => {

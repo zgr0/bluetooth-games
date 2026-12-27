@@ -100,10 +100,14 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
   let visibleOnce = loadVisibleOnce(storage);
   /** Bluetooth permissions the player has said yes to in this run, in a simulated world. */
   const pretended = new Set<string>();
-  /** A system dialog is up. */
-  let asking = false;
   /** Counts the player's steps, so that an answer that comes after the next one is ignored. */
   let steps = 0;
+  /**
+   * The step whose permission dialog is up. Not just a flag: when Android rebuilds
+   * the activity under a dialog the answer never comes, and the player's next step
+   * must be able to ask again.
+   */
+  let askedIn = -1;
 
   const isReal = (goal: Need) => !simulated || goal === 'camera';
 
@@ -204,7 +208,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
 
       primerButton() {
         const { route } = get();
-        if (typeof route === 'string' || asking) return;
+        if (typeof route === 'string' || askedIn === steps) return;
         const { goal } = route;
         if (route.primer === 'visible') return startHosting();
         if (route.step === 'open_settings') return deps.openSettings();
@@ -213,10 +217,9 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
           for (const p of permissions) pretended.add(p);
           return void goFor(goal);
         }
-        asking = true;
         const mine = steps;
+        askedIn = mine;
         void deps.requestPermissions(permissions).then((answers) => {
-          asking = false;
           if (mine !== steps) return;
           const step = primerStep(false, answers);
           if (step === 'go') void goFor(goal);
@@ -226,7 +229,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       resumed() {
         const { route } = get();
         // A permission dialog also sends the app to the back for a moment. Its answer is on the way.
-        if (typeof route === 'string' || route.primer === 'visible' || asking) return;
+        if (typeof route === 'string' || route.primer === 'visible' || askedIn === steps) return;
         const mine = steps;
         void isGranted(route.goal).then((granted) => {
           if (granted && mine === steps) void goFor(route.goal);
@@ -291,7 +294,12 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       visibleOnce = true;
       saveVisibleOnce(storage);
     }
-    if (view.room === null) return useShell.setState({ view });
+    if (view.room === null) {
+      // The player had gone back to the list when the room came up after all. It
+      // is gone again and the search is on, so the list is what belongs on screen.
+      if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, route: 'join' });
+      return useShell.setState({ view });
+    }
     steps++; // whatever the player was on the way to
     useShell.setState({ view, route: 'home', attempt: null });
   };

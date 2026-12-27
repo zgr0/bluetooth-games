@@ -46,9 +46,8 @@ export function App() {
 
 /** What the phone tells us, whatever is on screen. */
 function usePhone(): void {
-  const powerSave = usePowerSave();
   const { back, resumed, setPowerSave } = useShell.getState();
-  useEffect(() => setPowerSave(powerSave), [powerSave, setPowerSave]);
+  usePowerSave(setPowerSave);
   useEffect(() => {
     const app = AppState.addEventListener('change', (state) => {
       if (state === 'active') resumed();
