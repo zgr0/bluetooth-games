@@ -1,5 +1,6 @@
 import { CODE_ALPHABET, utf8Decode, utf8Encode } from '../../protocol/joinTicket';
 import { getU32, putU32 } from '../match/bytes';
+import { winsNeeded, type BestOf } from './series';
 
 /**
  * Lobby messages, carried as RELIABLE payloads beside the match messages
@@ -25,8 +26,6 @@ export const RoomMsgType = {
 export const RefuseReason = { WRONG_CODE: 1, BUSY: 2, GAME_MISMATCH: 3 } as const;
 export type RefuseReasonId = (typeof RefuseReason)[keyof typeof RefuseReason];
 
-type Length = 1 | 3 | 5;
-
 export type RoomMsg =
   | {
       readonly type: typeof RoomMsgType.ROOM_HELLO;
@@ -37,13 +36,13 @@ export type RoomMsg =
     }
   | { readonly type: typeof RoomMsgType.ROOM_REFUSE; readonly reason: RefuseReasonId }
   | { readonly type: typeof RoomMsgType.ROOM_STATUS; readonly powerSave: boolean }
-  | { readonly type: typeof RoomMsgType.GAME_PICK; readonly gameId: number; readonly bestOf: Length }
+  | { readonly type: typeof RoomMsgType.GAME_PICK; readonly gameId: number; readonly bestOf: BestOf }
   | {
       readonly type: typeof RoomMsgType.MATCH_OPEN;
       readonly matchNo: number;
       readonly gameId: number;
       readonly gameVersion: number;
-      readonly bestOf: Length;
+      readonly bestOf: BestOf;
       readonly winsHost: number;
       readonly winsGuest: number;
     }
@@ -78,7 +77,7 @@ export function cutNickname(s: string): string {
   return out.replace(/[\s\u200d]+$/, '');
 }
 
-const isLength = (n: number): n is Length => n === 1 || n === 3 || n === 5;
+const isBestOf = (n: number): n is BestOf => n === 1 || n === 3 || n === 5;
 
 export class RoomCodec {
   private readonly buf = new Uint8Array(MAX_MSG);
@@ -103,11 +102,11 @@ export class RoomCodec {
     return this.put(RoomMsgType.ROOM_STATUS, powerSave ? FLAG_POWER_SAVE : 0);
   }
 
-  gamePick(gameId: number, bestOf: Length): Uint8Array {
+  gamePick(gameId: number, bestOf: BestOf): Uint8Array {
     return this.put(RoomMsgType.GAME_PICK, gameId, bestOf);
   }
 
-  matchOpen(matchNo: number, gameId: number, gameVersion: number, bestOf: Length, winsHost: number, winsGuest: number): Uint8Array {
+  matchOpen(matchNo: number, gameId: number, gameVersion: number, bestOf: BestOf, winsHost: number, winsGuest: number): Uint8Array {
     return this.put(RoomMsgType.MATCH_OPEN, matchNo, gameId, gameVersion, bestOf, winsHost, winsGuest);
   }
 
@@ -162,16 +161,15 @@ export class RoomCodec {
         return { type: RoomMsgType.ROOM_STATUS, powerSave: b[1] === FLAG_POWER_SAVE };
       case RoomMsgType.GAME_PICK: {
         const bestOf = b[2]!;
-        if (length !== 3 || !isLength(bestOf)) return null;
+        if (length !== 3 || !isBestOf(bestOf)) return null;
         return { type: RoomMsgType.GAME_PICK, gameId: b[1]!, bestOf };
       }
       case RoomMsgType.MATCH_OPEN: {
         const bestOf = b[4]!;
-        if (length !== 7 || !isLength(bestOf)) return null;
+        if (length !== 7 || !isBestOf(bestOf)) return null;
         const winsHost = b[5]!;
         const winsGuest = b[6]!;
-        // The series ends at the first side to reach a majority.
-        const need = (bestOf + 1) >> 1;
+        const need = winsNeeded(bestOf);
         if (winsHost > need || winsGuest > need || (winsHost === need && winsGuest === need)) return null;
         return { type: RoomMsgType.MATCH_OPEN, matchNo: b[1]!, gameId: b[2]!, gameVersion: b[3]!, bestOf, winsHost, winsGuest };
       }
