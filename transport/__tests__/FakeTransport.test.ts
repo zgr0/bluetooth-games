@@ -370,3 +370,15 @@ describe('FakeTransport connection lifecycle', () => {
     expect(n).toBe(0);
   });
 });
+
+describe('FakeTransport abort', () => {
+  it('closes one end without telling the peer, and does nothing when already down', () => {
+    const { sched, link } = setup('good');
+    link.a.abort();
+    link.a.abort();
+    sched.advanceBy(1000);
+    expect(link.a.state()).toBe('disconnected');
+    expect(link.b.state()).toBe('connected');
+    expect(sched.pending()).toBe(0);
+  });
+});

@@ -1,0 +1,33 @@
+import type { Result } from './result';
+import type { Transport, Unsubscribe } from './Transport';
+
+export type NearbyErrorKind = 'bluetooth_off' | 'permission_denied' | 'unsupported' | 'advertise_failed' | 'scan_failed';
+export type NearbyError = { readonly kind: NearbyErrorKind };
+
+/** The advert bytes are opaque down here; the layers above give them meaning. */
+export type RawAd = { readonly advert: Uint8Array; readonly nickname: string };
+export type ClassicDevice = { readonly name: string; readonly address: string };
+
+/** Makes links to ONE peer. Every open() is a fresh connection; the caller calls connect(). */
+export interface PeerConnector {
+  open(): Transport;
+  dispose(): void;
+}
+
+/**
+ * The only door to the radio. Deliberately dumb (bytes, names, addresses), so
+ * that all matching logic lives above it and is testable without a phone.
+ */
+export interface Nearby {
+  localName(): string | null;
+  advertise(ad: RawAd): Result<void, NearbyError>;
+  stopAdvertising(): void;
+  scan(onAd: (ad: RawAd) => void, onError: (e: NearbyError) => void): Unsubscribe;
+  /** Classic discovery. onDone fires once, when the sweep ends or fails. */
+  discover(onDevice: (d: ClassicDevice) => void, onDone: (e?: NearbyError) => void): Unsubscribe;
+  /** Host side: connect() on the transport means "wait for a caller", without a time limit. */
+  listen(): PeerConnector;
+  dial(address: string): PeerConnector;
+  /** Shows Android's "make visible" dialog. Reports for how many ms the phone is visible now; 0 if refused. */
+  makeVisible(onResult: (visibleMs: number) => void): void;
+}

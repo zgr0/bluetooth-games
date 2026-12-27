@@ -91,6 +91,11 @@ export class FakeTransport implements Transport {
     this.link.disconnect(this);
   }
 
+  /** Closes this end only: the peer is not told, as when the radio has gone silent. */
+  abort(): void {
+    if (this.st !== 'idle' && this.st !== 'disconnected') this.link.down(this);
+  }
+
   send(bytes: Uint8Array): Result<void, TransportError> {
     if (this.st !== 'connected') return err(E_NOT_CONNECTED);
     if (bytes.length > FAKE_MAX_WRITE) return err(E_TOO_LARGE);
@@ -133,7 +138,7 @@ export class FakeTransport implements Transport {
   }
 }
 
-function subscribe<T>(list: T[], cb: T): Unsubscribe {
+export function subscribe<T>(list: T[], cb: T): Unsubscribe {
   list.push(cb);
   return () => {
     const i = list.indexOf(cb);
