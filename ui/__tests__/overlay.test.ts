@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Phase } from '../../framework/match/lobbyFsm';
+import type { EndReason, Phase } from '../../framework/match/lobbyFsm';
 import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
@@ -8,7 +8,7 @@ import { PONG_ID } from '../../games/pong/pong';
 import { TICTACTOE_ID } from '../../games/tictactoe/tictactoe';
 import { boardOf } from '../games/boardOf';
 import { strings, type Lang } from '../i18n/strings';
-import { offersVisible, overlayFor, panelFor, resultAfter, roundRuns, secondsLeft } from '../shell/roomShown';
+import { friendGone, offersVisible, overlayFor, panelFor, resultAfter, roundRuns, secondsLeft } from '../shell/roomShown';
 import type { ShellView } from '../shell/shellTypes';
 
 const ROOM: RoomView = {
@@ -57,6 +57,15 @@ it('offers to be found again only to a host who is out of sight, while the frien
     expect(offersVisible(v)).toBe(false);
   }
   expect(offersVisible(view({ me: 1, link: 'gave_up' }))).toBe(false); // a guest calls, nobody has to find it
+});
+
+it('the friend is gone once the link has failed the match, not when the match has ended in another way', () => {
+  const over = (reason: EndReason) => view({}, { kind: 'ended', reason });
+  expect(friendGone(view({}, DEAD))).toBe(true);
+  expect(friendGone(over({ kind: 'send_failed' }))).toBe(true);
+  for (const link of ['hold_on', 'reconnecting', 'gave_up'] as const) expect(friendGone(view({ link }))).toBe(true);
+  for (const kind of ['left', 'peer_left', 'game_mismatch', 'bad_message'] as const) expect(friendGone(over({ kind }))).toBe(false);
+  for (const v of [view(), view({}, OVER), view({ stage: 'series_over' }, null)]) expect(friendGone(v)).toBe(false);
 });
 
 describe('the result of the round on screen', () => {

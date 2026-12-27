@@ -5,10 +5,13 @@ import type { GameResult } from '../../framework/gameModule';
 import { cuesFor, type Cue } from '../feedback/cues';
 import { permissionsFor, primerStep, type Answer, type Need, type PrimerStep } from '../permissions/plan';
 import { loadSettings, loadVisibleOnce, saveSettings, saveVisibleOnce, type KeyValue, type Settings } from '../settings/settings';
-import { isCovered, offersVisible, panelFor, resultAfter, roundRuns } from './roomShown';
+import { friendGone, isCovered, offersVisible, panelFor, resultAfter, roundRuns } from './roomShown';
 import type { ShellCommand, ShellView } from './shellTypes';
 
-/** In a round, Android's back acts on the second press within this time. */
+/**
+ * In a round, Android's back acts on the second press within this time. And for
+ * as long after it has led to the lobby, it does not go on to leave the friend.
+ */
 export const BACK_AGAIN_MS = 2000;
 
 /** The page before one of Android's own dialogs. `goal` is what the player wants to get to. */
@@ -128,6 +131,8 @@ const IDLE = { mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: nu
 export function createShellStore<C extends { send(c: ShellCommand): void }>(deps: ShellDeps<C>) {
   const { storage, simulated } = deps;
   let visibleOnce = loadVisibleOnce(storage);
+  /** When Android's back last went from a match to the lobby. */
+  let toLobbyAt = -Infinity;
   /** Bluetooth permissions the player has said yes to in this run, in a simulated world. */
   const pretended = new Set<string>();
   /** Counts the player's steps, so that an answer that comes after the next one is ignored. */
@@ -300,9 +305,17 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
             }
             set({ leaveAskedAt: null });
             // Without the friend nobody could go to the lobby, and the room ignores it.
-            send(view.room!.link === 'ok' ? 'to_lobby' : 'leave');
+            if (friendGone(view)) {
+              send('leave');
+              break;
+            }
+            // The button's lobby holds nothing up, whatever was pressed before.
+            toLobbyAt = androidAt ?? -Infinity;
+            send('to_lobby');
             break;
           case 'lobby':
+            // Pressed twice to be quick, or once too often: it was about the match.
+            if (androidAt !== undefined && androidAt - toLobbyAt < BACK_AGAIN_MS) break;
             send('leave');
             break;
           case 'demo':

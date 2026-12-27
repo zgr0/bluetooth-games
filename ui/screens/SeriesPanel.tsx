@@ -5,7 +5,7 @@ import type { GameResult, PlayerIndex } from '../../framework/gameModule';
 import { Action, INK, MINE, MUTED, THEIRS } from '../controls';
 import type { Strings } from '../i18n/strings';
 import { useStrings } from '../i18n/useStrings';
-import { panelFor, secondsLeft } from '../shell/roomShown';
+import { friendGone, panelFor, secondsLeft } from '../shell/roomShown';
 import { useShell } from '../shell/store';
 import { isRoomy } from './Page';
 
@@ -31,14 +31,15 @@ export function SeriesPanel() {
   const { room, game } = view;
   if (kind === null || room === null) return null;
 
-  const { me, series, rematch, link } = room;
+  const { me, series, rematch } = room;
+  const gone = friendGone(view);
   const won = winner(kind === 'decided' ? series.winner : null, result) === me;
   const title = kind === 'decided' ? (won ? s.matchWon : s.matchLost) : roundTitle(result, me, s);
   const color = kind === 'next' && result?.kind === 'draw' ? INK : won ? MINE : THEIRS;
   const phase = game?.phase;
   const ready = phase?.kind === 'round_over' && phase.localRematch;
   // Until the friend is back, or a new match has taken this one's place.
-  const waits = link !== 'ok' || phase?.kind === 'ended';
+  const waits = gone || phase?.kind === 'ended';
   return (
     <View style={styles.place} pointerEvents="box-none">
       <View style={[styles.card, { borderColor: color }]}>
@@ -58,10 +59,11 @@ export function SeriesPanel() {
           </>
         ) : (
           <>
-            <Line text={rematch.local ? s.waitingForFriend : rematch.peer ? s.friendWantsRematch : ''} />
-            <Action label={s.rematch} look="solid" color={MINE} disabled={rematch.local || link !== 'ok'} onPress={() => send({ type: 'rematch' })} />
-            {/* Without the friend, back() leaves the room, which is not what this says. */}
-            <Action label={s.backToLobby} look="quiet" color={INK} disabled={link !== 'ok'} onPress={back} />
+            <Line text={rematch.local || gone ? s.waitingForFriend : rematch.peer ? s.friendWantsRematch : ''} />
+            <Action label={s.rematch} look="solid" color={MINE} disabled={rematch.local || waits} onPress={() => send({ type: 'rematch' })} />
+            {/* It says what back() does. PressGuard does not hear of the change: both are the
+                way out, and the friend is lost either way. */}
+            <Action label={gone ? s.leave : s.backToLobby} look="quiet" color={INK} onPress={back} />
           </>
         )}
       </View>

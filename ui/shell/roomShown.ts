@@ -10,7 +10,7 @@ import type { ShellView } from './shellTypes';
  * them, the store acts by them and PressGuard has to know of every change.
  *
  * While the link is down `game.phase` belongs to a match that is already dead, so
- * nothing here goes by it alone.
+ * nothing here goes by it alone. Only friendGone() learns something from that.
  */
 
 export type OverlayButton = 'retry' | 'leave';
@@ -26,6 +26,19 @@ const BUTTONS: Record<LinkStage, readonly OverlayButton[]> = {
 /** Whether the overlay lies over everything else and has the only buttons. In `hold_on` it only says something. */
 export function isCovered(link: LinkStage): boolean {
   return BUTTONS[link].length > 0;
+}
+
+/**
+ * Whether the friend can no longer be told anything, so that the only way out is
+ * to leave the room. `link` says so 2 s late: until then it is `ok`, and the room
+ * ignores what we send. The match knows at once, by the reasons that are the
+ * link's fault. With any other one the friend is there: after our own Leave the
+ * match has ended too, and a second tap must not cost us the friend.
+ */
+export function friendGone(v: ShellView): boolean {
+  if (v.room !== null && v.room.link !== 'ok') return true;
+  const phase = v.game?.phase;
+  return phase?.kind === 'ended' && (phase.reason.kind === 'session' || phase.reason.kind === 'send_failed');
 }
 
 /** What to say while nothing is heard from the friend. `roundOver`: no round was broken off. */

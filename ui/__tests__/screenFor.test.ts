@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import type { EndReason } from '../../framework/match/lobbyFsm';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
+import type { TttView } from '../../games/tictactoe/tictactoe';
 import { formatQr, type JoinTicket } from '../../protocol/joinTicket';
 import type { Cue } from '../feedback/cues';
 import type { Answer } from '../permissions/plan';
@@ -394,6 +396,59 @@ describe('leaving a room', () => {
     expect(p.do().leaveAskedAt).toBeNull();
   });
 
+  // Why the match has ended says who is still there, and it says so before the stage or the link does.
+  const ended = (reason: EndReason): ShellView['game'] => ({ ...PLAYING, phase: { kind: 'ended', reason } });
+  it.each<[string, EndReason, string]>([
+    ['the socket has dropped', { kind: 'session', failure: { kind: 'peer_timeout' } }, 'leave'],
+    ['nothing can be sent any more', { kind: 'send_failed' }, 'leave'],
+    ['we have just left the match', { kind: 'left' }, 'to_lobby'],
+    ['the friend has just left the match', { kind: 'peer_left' }, 'to_lobby'],
+    ['the phones disagree', { kind: 'desync', tick: 9 }, 'to_lobby'],
+    ['the games differ', { kind: 'game_mismatch' }, 'to_lobby'],
+  ])('the button when %s and the room has not said so yet', (_, reason, command) => {
+    for (const stage of ['match', 'series_over'] as const) {
+      const p = phone();
+      p.show(match({ stage }, ended(reason)));
+      p.do().back();
+      expect(p.commands()).toEqual([command]);
+    }
+  });
+
+  describe("after Android's back to the lobby", () => {
+    const toLobby = () => {
+      const p = phone();
+      p.show(match({}, OVER));
+      p.do().back(1000);
+      p.show(inRoom());
+      expect(p.commands()).toEqual(['to_lobby']);
+      return p;
+    };
+
+    it('more presses do nothing for 2 s, and do not make it longer', () => {
+      const p = toLobby();
+      expect(p.do().back(1200)).toBe(true);
+      expect(p.do().back(1000 + BACK_AGAIN_MS - 1)).toBe(true);
+      expect(p.commands()).toEqual(['to_lobby']);
+      p.do().back(1000 + BACK_AGAIN_MS);
+      expect(p.commands()).toEqual(['to_lobby', 'leave']);
+    });
+
+    it('the button leaves at once', () => {
+      const p = toLobby();
+      p.do().back();
+      expect(p.commands()).toEqual(['to_lobby', 'leave']);
+    });
+
+    it('it is only about that lobby: the button gets there without holding anything up', () => {
+      const p = phone();
+      p.show(match({}, OVER));
+      p.do().back();
+      p.show(inRoom());
+      p.do().back(1200);
+      expect(p.commands()).toEqual(['to_lobby', 'leave']);
+    });
+  });
+
   it("in a round Android's back first asks, and acts on a second press within 2 s", () => {
     const p = phone();
     p.show(match());
@@ -641,6 +696,9 @@ function simulated() {
     for (const end = ms + max; ms < end && !done(); ) host.pace((ms += 1000 / 60));
     expect(done()).toBe(true);
   };
+  const wait = (for_: number) => {
+    for (const end = ms + for_; ms < end; ) host.pace((ms += 1000 / 60));
+  };
   /** From home to the lobby. */
   const enter = async (role: 'host' | 'join') => {
     s()[role]();
@@ -656,8 +714,37 @@ function simulated() {
     }
     until(() => at() === 'lobby');
   };
-  return { s, at, until, enter };
+  /** From the lobby into a round. As a guest the friend starts. */
+  const play = () => {
+    if (s().view.room!.me === 0) s().send({ type: 'start' });
+    until(() => at() === 'match' && s().view.game?.phase.kind === 'playing');
+  };
+  /** Play on, badly, until `done`. */
+  const playUntil = (done: () => boolean) => {
+    until(() => {
+      const board = s().view.game?.board as TttView | null | undefined;
+      if (board?.isMyTurn) s().send({ type: 'move', intent: { cell: board.cells.indexOf('') } });
+      return done();
+    }, 600_000);
+  };
+  /** From the lobby to one of the places a match can be left from. */
+  const PLACES = {
+    'a round': play,
+    'between rounds': () => {
+      play();
+      playUntil(() => s().result !== null && s().view.room!.stage === 'match');
+    },
+    'the end of the match': () => {
+      play();
+      playUntil(() => s().view.room!.stage === 'series_over');
+    },
+  };
+  return { s, at, until, enter, play, wait, now: () => ms, go: (place: Place) => PLACES[place]() };
 }
+type Place = 'a round' | 'between rounds' | 'the end of the match';
+const EVERYWHERE = (['host', 'join'] as const).flatMap((role) =>
+  (['a round', 'between rounds', 'the end of the match'] as const).map((place) => [role, place] as const)
+);
 
 it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, and home again', async (role) => {
   const { s, at, until, enter } = simulated();
@@ -669,11 +756,7 @@ it.each(['host', 'join'] as const)('with the simulated friend: %s, the lobby, an
 });
 
 it.each(['host', 'join'] as const)('with the simulated friend: %s, out of a round and out of a lost one', async (role) => {
-  const { s, at, until, enter } = simulated();
-  const play = () => {
-    if (role === 'host') s().send({ type: 'start' }); // as a guest the friend starts
-    until(() => at() === 'match' && s().view.game?.phase.kind === 'playing');
-  };
+  const { s, at, until, enter, play } = simulated();
   for (let i = 0; i < 2; i++) {
     await enter(role);
     play();
@@ -690,4 +773,60 @@ it.each(['host', 'join'] as const)('with the simulated friend: %s, out of a roun
     s().back();
     until(() => at() === 'home'); // and the second time round the friend can be found again
   }
+});
+
+describe.each(EVERYWHERE)('with the simulated friend: %s, %s', (role, place) => {
+  const there = async () => {
+    const x = simulated();
+    await x.enter(role);
+    x.go(place);
+    return x;
+  };
+
+  it.each([300, 1500])('the button leaves %i ms after the socket has dropped, before the room calls the friend missing', async (ms) => {
+    const { s, at, until, wait } = await there();
+    s().cutLink();
+    wait(ms);
+    expect([at(), s().view.room!.link]).toEqual(['match', 'ok']);
+    s().back();
+    until(() => at() === 'home', 100);
+  });
+
+  it("so does Android's back, pressed twice", async () => {
+    const { s, at, until, wait, now } = await there();
+    s().cutLink();
+    wait(300);
+    s().back(now());
+    wait(200);
+    if (at() !== 'home') s().back(now()); // only a round asks first
+    until(() => at() === 'home', 100);
+  });
+
+  it('two taps on the button lead to the lobby, with the friend still there', async () => {
+    const { s, at, until, wait } = await there();
+    s().back();
+    expect([at(), s().view.game!.phase]).toEqual(['match', { kind: 'ended', reason: { kind: 'left' } }]);
+    s().back();
+    until(() => at() === 'lobby');
+    wait(2000);
+    expect(s().view.room).toMatchObject({ stage: 'lobby', link: 'ok', peer: { nickname: FRIEND_NICKNAME } });
+  });
+
+  it("Android's back pressed quickly again and again leads to the lobby and no further, until 2 s later", async () => {
+    const { s, at, wait, now } = await there();
+    let sent = 0;
+    for (let i = 0; i < 4; i++) {
+      s().back(now());
+      if (i === (place === 'a round' ? 1 : 0)) sent = now();
+      wait(200);
+    }
+    expect(at()).toBe('lobby');
+    wait(sent + BACK_AGAIN_MS - now() - 50);
+    s().back(now());
+    wait(100);
+    expect(s().view.room).toMatchObject({ stage: 'lobby', link: 'ok' });
+    s().back(now());
+    wait(100);
+    expect(at()).toBe('home');
+  });
 });
