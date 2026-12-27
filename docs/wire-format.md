@@ -309,6 +309,43 @@ header; they are u16 and wrap (`unwrapTick`).
   tick or lie 32 or more ticks ahead of the receiver, or a `need` beyond what the
   receiver has sent.
 
+## Advertisement and QR code
+
+How a guest finds the right host, before any connection exists. Encoded and
+decoded by `protocol/joinTicket.ts`, pinned by
+`protocol/__tests__/joinTicket.test.ts`. These are not session frames; the
+advert carries its own version byte.
+
+A ticket is a **join code** and a **name hash**.
+
+- Join code: 4 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no `I`, `O`,
+  `0`, `1`).
+- Name hash: FNV-1a 32 (offset basis `0x811c9dc5`, prime `0x01000193`) over the
+  UTF-8 bytes of the host's Bluetooth name.
+
+BLE advert payload, 9 bytes:
+
+```
+offset  size  field
+0       1     version   1
+1       4     code      ASCII
+5       4     nameHash  u32, big-endian
+```
+
+QR text: `BTGAME1:<code>:<nameHash, 8 lowercase hex digits>`, for example
+`BTGAME1:K7QM:0a0b0c0d`.
+
+A reader refuses an advert of another length or version, a code outside the
+alphabet, and QR text that does not match exactly.
+
+Name hash test vectors, for the Kotlin side:
+
+| name        | UTF-8 bytes (hex)            | nameHash     |
+|-------------|------------------------------|--------------|
+| (empty)     |                              | `0x811c9dc5` |
+| `a`         | 61                           | `0xe40c292c` |
+| `Işıl Ğ 🎮` | 49c59fc4b16c20c49e20f09f8eae | `0xb02362c2` |
+
 ## Failures a session reports
 
 Handshake: `version_mismatch`, `role_conflict`, `seed_mismatch`,
