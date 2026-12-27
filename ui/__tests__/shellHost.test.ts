@@ -39,7 +39,7 @@ function screens(world: ShellWorld, clock = { ms: 0 }) {
   const send = (c: ShellCommand | string) => host.send((typeof c === 'string' ? { type: c } : c) as ShellCommand);
   const run = (ms: number, each: () => void = () => {}) => {
     for (const end = clock.ms + ms; clock.ms < end; ) {
-      host.pace((clock.ms += FRAME_MS));
+      host.pace((clock.ms += Math.min(ms, FRAME_MS)));
       each();
     }
   };
@@ -441,6 +441,20 @@ describe('playing', () => {
     // Off the screen again, so that the next match does not begin with this one's last frame.
     s.send('leave');
     expect(s.frames.at(-1)).toBe(NO_FRAME);
+  });
+
+  it('a command between the packet with the last point and the next tick does not show that point early', () => {
+    const s = hosting();
+    start(s, PONG_ID, 1);
+    for (const end = s.world.timer.now() + 240_000; s.world.timer.now() < end && !stage('series_over')(s.view()); ) {
+      s.run(1); // far shorter than a tick, so that packets come in between
+      s.send('stop'); // ignored in a room, but the view is looked at again
+    }
+    const { phase, points } = s.view().game!;
+    expect(phase.kind).toBe('round_over');
+    expect(Math.max(...points)).toBe(7);
+    const early = s.views.filter((v) => playing(v) && Math.max(...v.game!.points) === 7);
+    expect(early).toEqual([]);
   });
 
   it('a new match starts at 0 : 0, whatever the last one stood at', () => {

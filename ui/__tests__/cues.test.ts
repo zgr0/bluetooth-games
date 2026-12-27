@@ -24,6 +24,8 @@ const LOBBY: RoomView = {
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const PLAYING: Phase = { kind: 'playing', round: 0 };
+/** The match has died with its session. */
+const DEAD: Phase = { kind: 'ended', reason: { kind: 'session', failure: { kind: 'peer_timeout' } } };
 const over = (player: 0 | 1 | null, peerRematch = false): Phase => ({
   kind: 'round_over', round: 0, localRematch: false, peerRematch,
   result: player === null ? { kind: 'draw' } : { kind: 'win', player },
@@ -56,6 +58,8 @@ describe('cuesFor', () => {
       turn(false, { me: 1, stage: 'series_over', ...wins(2, 0) }, over(0)),
       'lose',
     ],
+    ['we win a round in the tick that loses the link', pong(6, 3), pong(7, 3, wins(1, 0), DEAD), 'win'],
+    ['we lose the series in that tick', turn(false, wins(0, 1)), turn(false, { stage: 'series_over', ...wins(0, 2) }, DEAD), 'lose'],
     ['the friend goes missing', pong(1, 1, { link: 'hold_on' }), pong(1, 1, { link: 'reconnecting' }), 'link_trouble'],
     ['also in the lobby', room({ link: 'ok' }), room({ link: 'reconnecting' }), 'link_trouble'],
     ['missed the stage in between', room({ link: 'hold_on' }), room({ link: 'gave_up' }), 'link_trouble'],
@@ -79,6 +83,8 @@ describe('cuesFor', () => {
     ['the friend wants the next round', turn(false, wins(1, 0), over(0)), turn(false, wins(1, 0), over(0, true))],
     ['a new round, back at 0 : 0', pong(7, 3, wins(1, 0), over(0)), pong(0, 0, wins(1, 0))],
     ['a board nobody plays on any more', turn(false), turn(true, {}, { kind: 'ended', reason: { kind: 'left' } })],
+    ['a round broken off by the link', pong(6, 3), pong(6, 3, {}, DEAD)],
+    ['a score that comes later than the end of the match', pong(6, 3, {}, DEAD), pong(6, 3, wins(1, 0), DEAD)],
     ['leaving', link('reconnecting'), IDLE],
     // The host saw the end of a round that we did not.
     [

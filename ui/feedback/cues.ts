@@ -34,12 +34,17 @@ function lost(link: LinkStage): boolean {
  * when the host, after a reconnect, tells us of a round we did not see end.
  */
 function roundResult(before: ShellView, after: ShellView): 'win' | 'lose' | null {
-  const phase = after.game?.phase;
-  if (phase?.kind !== 'round_over' || phase.result.kind !== 'win') return null;
-  const { player } = phase.result;
+  if (!roundEnded(before, after)) return null;
   const { me, series } = after.room!;
-  if (series.wins[player] <= before.room!.series.wins[player]) return null;
-  return player === me ? 'win' : 'lose';
+  const winner = series.wins.findIndex((n, player) => n > before.room!.series.wins[player]!);
+  if (winner < 0) return null; // a draw, or the round was broken off
+  return winner === me ? 'win' : 'lose';
+}
+
+/** If the session dies in the tick that ends the round, the phase goes straight to `ended`. */
+function roundEnded(before: ShellView, after: ShellView): boolean {
+  const phase = after.game?.phase.kind;
+  return phase === 'round_over' || (phase === 'ended' && before.game?.phase.kind === 'playing');
 }
 
 /** Turn-based games stay at 0 : 0, and a new round goes back to it. */

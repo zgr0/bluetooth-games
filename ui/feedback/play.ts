@@ -45,14 +45,30 @@ const TAPS: Record<Cue, () => Promise<void>> = {
  * Without this mode expo-audio takes the audio focus on Android, which pauses
  * the player's music at every beep. So until it is set there is no sound.
  */
-let mixes = false;
-setAudioModeAsync({ interruptionMode: 'mixWithOthers' }).then(() => {
-  mixes = true;
-}, ignore);
+let mode: 'not set' | 'asked' | 'mixes' = 'not set';
+
+/**
+ * Call this as soon as the settings are known, or the first sound is lost. With
+ * sound off it does nothing, because setting the mode also changes the phone's
+ * speaker routing.
+ */
+export function prepareSound(s: Settings): void {
+  if (!s.sound || mode !== 'not set') return;
+  mode = 'asked';
+  setAudioModeAsync({ interruptionMode: 'mixWithOthers' }).then(
+    () => {
+      mode = 'mixes';
+    },
+    () => {
+      mode = 'not set'; // the next cue tries again
+    }
+  );
+}
 
 export function playCue(c: Cue, s: Settings): void {
+  prepareSound(s);
   if (s.haptics) TAPS[c]().catch(ignore);
-  if (s.sound && mixes) restart(PLAYERS[c]);
+  if (s.sound && mode === 'mixes') restart(PLAYERS[c]);
 }
 
 function restart(player: AudioPlayer | null): void {

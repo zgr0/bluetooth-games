@@ -395,7 +395,7 @@ export class ShellHost {
       this.report(e);
     }
     this.frames?.tick();
-    this.settle();
+    this.settle(true);
     try {
       this.measure(t);
     } catch (e) {
@@ -404,11 +404,11 @@ export class ShellHost {
   }
 
   /** After anything that may have changed something: draw the consequences, then tell the screens once. */
-  private settle(): void {
+  private settle(ticked = false): void {
     if (this.disposed) return;
     try {
       this.followRoom();
-      this.followMatch();
+      this.followMatch(ticked);
     } catch (e) {
       this.report(e);
     }
@@ -444,7 +444,12 @@ export class ShellHost {
     else this.world.nearby.stopAdvertising();
   }
 
-  private followMatch(): void {
+  /**
+   * Points come from ticks only. A packet can bring the last point before the
+   * tick that ends the round: a command in between would show a decided round
+   * still being played.
+   */
+  private followMatch(ticked: boolean): void {
     const m = this.mode === 'room' ? this.room!.match() : null;
     if (m !== this.match) {
       // The last frame of this match must not be the first of the next one.
@@ -460,7 +465,7 @@ export class ShellHost {
       return;
     }
     const pong = this.pong();
-    const points = pong === null ? NO_POINTS : confirmedPoints(pong, this.points);
+    const points = pong === null || !ticked ? this.points : confirmedPoints(pong, this.points);
     const snap = m.ctl.snapshot();
     // The controller keeps its snapshot until something in it changes, so most ticks end here.
     if (snap === this.snap && points === this.points) return;
