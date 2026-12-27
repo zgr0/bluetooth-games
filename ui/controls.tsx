@@ -1,4 +1,6 @@
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
+
+import { Tap } from './Tap';
 
 export const INK = '#1b1f24';
 export const MUTED = '#5c6670';
@@ -13,26 +15,26 @@ const TOUCH = 48;
 
 export function Button({ label, onPress, disabled, subtle }: { label: string; onPress: () => void; disabled?: boolean; subtle?: boolean }) {
   return (
-    <Pressable
+    <Tap
       onPress={onPress}
       disabled={disabled}
       style={[styles.button, subtle && styles.buttonSubtle, disabled && styles.buttonDisabled]}
       accessibilityRole="button">
       <Text style={[styles.buttonText, subtle && styles.buttonTextSubtle]}>{label}</Text>
-    </Pressable>
+    </Tap>
   );
 }
 
 /** One of a group of choices. */
 export function Chip({ label, selected, onPress, big }: { label: string; selected: boolean; onPress: () => void; big?: boolean }) {
   return (
-    <Pressable
+    <Tap
       onPress={onPress}
       style={[styles.chip, big && styles.chipBig, selected && styles.chipOn]}
       accessibilityRole="button"
       accessibilityState={{ selected }}>
       <Text style={[styles.chipText, big && styles.chipTextBig, selected && styles.chipTextOn]}>{label}</Text>
-    </Pressable>
+    </Tap>
   );
 }
 
@@ -51,7 +53,7 @@ export function Action({ label, onPress, color, look, disabled }: {
 }) {
   const background = { solid: color, soft: '#fff', white: '#fff', quiet: 'transparent' }[look];
   return (
-    <Pressable
+    <Tap
       onPress={onPress}
       disabled={disabled}
       style={({ pressed }) => [
@@ -67,14 +69,14 @@ export function Action({ label, onPress, color, look, disabled }: {
       <Text style={[styles.actionText, look === 'quiet' && styles.actionTextQuiet, { color: look === 'solid' ? '#fff' : color }]}>
         {label}
       </Text>
-    </Pressable>
+    </Tap>
   );
 }
 
 export function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
   // The whole row is the button; the switch only shows the state.
   return (
-    <Pressable
+    <Tap
       onPress={() => onChange(!on)}
       style={styles.toggle}
       accessibilityRole="switch"
@@ -84,7 +86,7 @@ export function Toggle({ label, on, onChange }: { label: string; on: boolean; on
       <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
         <Switch value={on} trackColor={{ true: MINE, false: LINE }} thumbColor="#fff" />
       </View>
-    </Pressable>
+    </Tap>
   );
 }
 

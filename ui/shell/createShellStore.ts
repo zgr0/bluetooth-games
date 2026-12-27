@@ -30,6 +30,14 @@ export function screenFor(route: Route, view: ShellView): Screen {
   }
 }
 
+/** For PressGuard: changes when something else comes under the player's finger, and not with every view. */
+export function whatIsShown(route: Route, view: ShellView, attempt: JoinTicket | null): string {
+  const screen = screenFor(route, view);
+  const page = screen === 'primer' && typeof route !== 'string' ? `${route.primer} ${route.step}` : '';
+  const searching = screen === 'join' && attempt !== null;
+  return [screen, page, searching, view.problem !== null].join();
+}
+
 /** Whether doing the same again can help. If not, the message says what else to do. */
 export function canRetry(p: ShellView['problem']): boolean {
   if (p === null) return false;
@@ -227,8 +235,11 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
 
       retry() {
         const { route, attempt, view } = get();
-        if (route === 'host') void goFor('host');
-        else if (view.problem === 'permission_denied') void goFor('join');
+        // On the way to hosting or joining nothing has been started yet, so go on from there.
+        const primer = typeof route === 'string' || route.goal === 'camera' ? null : route;
+        if (route === 'host' || primer?.goal === 'host') get().host();
+        else if (primer !== null || view.problem === 'permission_denied') get().join();
+        // The other two commands take the problem away themselves.
         else if (attempt !== null) get().joinGame(attempt);
         else send('scan');
       },

@@ -7,7 +7,7 @@ import { startShell } from '../worker/shellClient';
 import { createShellStore } from './createShellStore';
 import { SIMULATED } from './world';
 
-export { canRetry, screenFor, type Primer, type Route, type Screen } from './createShellStore';
+export { canRetry, screenFor, whatIsShown, type Primer, type Route, type Screen } from './createShellStore';
 
 /**
  * The app's one shell. It starts when this file is loaded, and is never disposed.

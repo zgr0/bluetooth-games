@@ -72,12 +72,24 @@ function phone(o: { apiLevel?: number; simulated?: boolean; saved?: Record<strin
     prepared: [] as boolean[],
     saved,
     show: (_: ShellView) => {},
+    /** Answer a command as ShellHost does, and as late as from another thread. */
+    obeys: false,
+  };
+  const MODES: Partial<Record<ShellCommand['type'], ShellView['mode']>> = { stop: 'idle', host: 'hosting', scan: 'scanning', join: 'joining' };
+  const obey = (c: ShellCommand) => {
+    const mode = MODES[c.type];
+    if (p.obeys && mode !== undefined) queueMicrotask(() => p.show({ ...IDLE, mode }));
   };
   const { useShell } = createShellStore({
     start: (events) => {
       p.show = events.onView;
       events.onView({ ...IDLE, simulated: o.simulated ?? false }); // on the JS thread it comes before start() returns
-      return { send: (c: ShellCommand) => void p.sent.push(c) };
+      return {
+        send: (c: ShellCommand) => {
+          p.sent.push(c);
+          obey(c);
+        },
+      };
     },
     storage: kv,
     simulated: o.simulated ?? false,
@@ -335,9 +347,100 @@ describe('problems', () => {
     await settle();
     p.show({ ...IDLE, problem: 'permission_denied' });
     p.granted.clear();
-    p.do().retry();
+    p.obeys = true;
+    for (let i = 0; i < 2; i++) {
+      p.sent.length = 0;
+      p.do().retry();
+      await settle();
+      expect(p.do().route).toMatchObject({ primer: 'bluetooth', goal: 'host' });
+      expect(p.do().view.problem).toBeNull();
+      expect(p.commands()).toEqual(['stop']);
+      p.show({ ...IDLE, problem: 'permission_denied' }); // an old one that was still on its way
+    }
+  });
+
+  it('hosting for the first time with Bluetooth off: again and again, and then it hosts', async () => {
+    const p = phone({ apiLevel: 30 });
+    p.obeys = true;
+    p.do().host();
     await settle();
-    expect(p.do().route).toMatchObject({ primer: 'bluetooth', goal: 'host' });
+    p.do().primerButton();
+    await settle();
+    for (let i = 0; i < 2; i++) {
+      p.show({ ...IDLE, problem: 'bluetooth_off' });
+      p.sent.length = 0;
+      p.do().retry();
+      p.do().retry(); // before the first has had any effect
+      await settle();
+      expect(p.do().route).toEqual({ primer: 'visible', goal: 'host', step: 'explain' });
+      expect(p.do().view.problem).toBeNull();
+      expect(new Set(p.commands())).toEqual(new Set(['stop']));
+      p.do().primerButton();
+      await settle();
+      expect([p.at(), p.do().view.mode, p.commands().at(-1)]).toEqual(['host', 'hosting', 'host']);
+    }
+  });
+
+  /** Each place a problem can show up, what to do there, and what trying again must lead to. */
+  const HOST = { goal: 'host', step: 'explain' } as const;
+  const PLACES: {
+    name: string;
+    go: (p: ReturnType<typeof phone>) => unknown;
+    lacks?: string;
+    route: Route;
+    sends: string[];
+    attempt?: JoinTicket;
+    /** With `permission_denied`, where that is not the same. */
+    denied?: { route: Route; sends: string[] };
+  }[] = [
+    { name: 'host', go: (p) => p.do().host(), route: 'host', sends: ['stop', 'host'] },
+    { name: 'the list', go: (p) => p.do().join(), route: 'join', sends: ['scan'], denied: { route: 'join', sends: ['stop', 'scan'] } },
+    {
+      name: 'the search', go: (p) => p.do().joinGame(TICKET), route: 'join', sends: ['join'], attempt: TICKET,
+      denied: { route: 'join', sends: ['stop', 'scan'] },
+    },
+    { name: 'the camera', go: (p) => p.do().scanQr(), route: 'qr', sends: ['scan'], denied: { route: 'join', sends: ['stop', 'scan'] } },
+    {
+      name: 'the Bluetooth primer, to host', go: (p) => p.do().host(), lacks: 'BLUETOOTH_ADVERTISE',
+      route: { primer: 'bluetooth', ...HOST }, sends: ['stop'],
+    },
+    {
+      name: 'the Bluetooth primer, to join', go: (p) => p.do().join(), lacks: 'BLUETOOTH_SCAN',
+      route: { primer: 'bluetooth', goal: 'join', step: 'explain' }, sends: ['stop'],
+    },
+    { name: 'the visibility primer', go: (p) => p.do().host(), lacks: 'visible', route: { primer: 'visible', ...HOST }, sends: ['stop'] },
+    {
+      name: 'the camera primer', go: (p) => p.do().scanQr(), lacks: 'CAMERA', route: { primer: 'camera', goal: 'camera', step: 'explain' },
+      sends: ['scan'], denied: { route: 'join', sends: ['stop', 'scan'] },
+    },
+  ];
+  const PROBLEMS: ShellView['problem'][] = [
+    'not_found', 'bluetooth_off', 'permission_denied', 'advertise_failed', 'scan_failed',
+    { kind: 'refused', reason: 'busy' }, { kind: 'session', failure: { kind: 'handshake_timeout' } },
+  ];
+  it.each(PLACES)('try again on $name takes the problem away and repeats the right thing, twice', async (place) => {
+    for (const problem of PROBLEMS) {
+      const p = phone({ saved: place.lacks === 'visible' ? {} : { visibleOnce: '1' } });
+      p.obeys = true;
+      for (const x of ['BLUETOOTH_SCAN', 'BLUETOOTH_CONNECT', 'BLUETOOTH_ADVERTISE', 'CAMERA']) {
+        if (x !== place.lacks) p.granted.add(`android.permission.${x}`);
+      }
+      place.go(p);
+      await settle();
+      const want = (problem === 'permission_denied' && place.denied) || place;
+      for (let i = 0; i < 2; i++) {
+        if (i === 1 && want !== place) break; // it has led somewhere else, which has a line of its own
+        p.show({ ...IDLE, problem });
+        p.sent.length = 0;
+        p.do().retry();
+        await settle();
+        expect(p.do().view.problem).toBeNull();
+        expect(p.do().route).toEqual(want.route);
+        expect(p.commands()).toEqual(want.sends);
+        expect(p.do().attempt).toEqual(want === place ? (place.attempt ?? null) : null);
+        if (place.attempt !== undefined && want === place) expect(p.sent).toEqual([{ type: 'join', ticket: TICKET }]);
+      }
+    }
   });
 
   it('on home it goes away by hand, or by starting something new', async () => {

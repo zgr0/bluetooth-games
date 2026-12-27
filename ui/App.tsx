@@ -1,21 +1,25 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { AppState, BackHandler } from 'react-native';
 
 import { DemoScreen } from './DemoScreen';
+import { pressGuard } from './pressGuard';
 import { HomeScreen } from './screens/HomeScreen';
 import { HostScreen } from './screens/HostScreen';
 import { JoinScreen } from './screens/JoinScreen';
 import { PrimerScreen } from './screens/PrimerScreen';
 import { QrScanScreen } from './screens/QrScanScreen';
 import { RoomPlaceholder } from './screens/RoomPlaceholder';
-import { screenFor, useShell } from './shell/store';
+import { screenFor, useShell, whatIsShown } from './shell/store';
 import { usePowerSave } from './shell/usePowerSave';
 
 export function App() {
   usePhone();
   const route = useShell((s) => s.route);
   const screen = useShell((s) => screenFor(s.route, s.view));
+  const shown = useShell((s) => whatIsShown(s.route, s.view, s.attempt));
+  // Once it is there, not when it was decided: drawing it can take a while.
+  useLayoutEffect(() => pressGuard.show(shown, performance.now()), [shown]);
   switch (screen) {
     case 'home':
       return <HomeScreen />;

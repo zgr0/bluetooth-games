@@ -1,9 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { Action, INK, THEIRS } from '../controls';
 import { useStrings } from '../i18n/useStrings';
 import { PairMark } from '../PairMark';
 import { useShell } from '../shell/store';
+import { Tap } from '../Tap';
 import { Page } from './Page';
 
 /** Pink all over: it is the friend's game. First the list, then the search for the phone behind it. */
@@ -42,7 +43,7 @@ export function JoinScreen() {
             {s.gamesNearby}
           </Text>
           {hosts.map(({ ticket, nickname }) => (
-            <Pressable
+            <Tap
               key={`${ticket.code}${ticket.nameHash}`}
               style={({ pressed }) => [styles.game, pressed && styles.pressed]}
               onPress={() => joinGame(ticket)}
@@ -50,7 +51,7 @@ export function JoinScreen() {
               accessibilityLabel={`${nickname || s.noName}, ${s.gameCode}: ${ticket.code.split('').join(' ')}`}>
               <Text style={styles.name}>{nickname || s.noName}</Text>
               <Text style={styles.code}>{ticket.code}</Text>
-            </Pressable>
+            </Tap>
           ))}
         </>
       )}
