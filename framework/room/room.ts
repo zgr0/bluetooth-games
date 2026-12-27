@@ -75,8 +75,8 @@ const NO_REMATCH = { local: false, peer: false } as const;
 const PEER_LEFT_MATCH = { kind: 'peer_left_match' } as const;
 const GAME_MISMATCH = { kind: 'game_mismatch' } as const;
 
-/** What a guest that has lost its friend dials again after. Anything else will not get better by itself. */
-const TRY_AGAIN: ReadonlySet<SessionFailure['kind']> = new Set([
+/** What a guest dials again after, to join (JoinFlow) or to get its friend back. Anything else will not get better by itself. */
+export const TRY_AGAIN: ReadonlySet<SessionFailure['kind']> = new Set([
   'link_lost',
   'peer_timeout',
   'peer_unresponsive',
