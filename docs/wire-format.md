@@ -293,6 +293,12 @@ role may never send: GAME_PICK, MATCH_OPEN or ROOM_REFUSE (wrong_code, busy)
 from the guest, MATCH_READY or ROOM_REFUSE (game_mismatch) from the host. The
 receiver answers with ROOM_BYE. A legal message that comes too late is ignored.
 
+Until the host has accepted a hello, the caller may be any phone in range. An
+invalid message or a ROOM_BYE from it does not end the host's room: the host
+drops the connection without an answer and listens again. It does the same if no
+valid ROOM_HELLO has come 300 ticks (5 s) after the session was established. A
+guest whose hello is not answered within that time hangs up and ends its room.
+
 - **Hello.** The guest sends ROOM_HELLO once the session is established. The
   host checks it and answers with its own ROOM_HELLO, or with ROOM_REFUSE.
 - **clientId** identifies the sending phone, not a connection. It stays the same

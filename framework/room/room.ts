@@ -15,6 +15,11 @@ import { applyResult, newSeries, type BestOf, type Series } from './series';
 
 /** Between two rounds of a series: 3 s to look at the result. */
 export const INTERMISSION_TICKS = 180;
+/**
+ * From an established session to an accepted hello, 5 s at most. The hello is the
+ * first message and is resent several times in that span, even on a bad link.
+ */
+export const HELLO_TIMEOUT_TICKS = 300;
 
 export type RoomEnd =
   | { readonly kind: 'left' }
@@ -66,7 +71,7 @@ type Opening = { readonly game: AnyGameModule; readonly series: Series };
 const NO_REMATCH = { local: false, peer: false } as const;
 const PEER_LEFT_MATCH = { kind: 'peer_left_match' } as const;
 const GAME_MISMATCH = { kind: 'game_mismatch' } as const;
-/** For a session we close because the channel is full: the friend has stopped confirming messages. */
+/** For a session we close because the friend has stopped confirming messages, or never said hello. */
 const UNRESPONSIVE: SessionFailure = { kind: 'peer_unresponsive' };
 
 /**
@@ -99,6 +104,8 @@ export class Room {
   private hangupFrom = -1;
   private hangupMin = 0;
   private hangupMax = 0;
+  /** Tick by which the other side must have said a proper hello. -1: no session is established. */
+  private helloBy = -1;
   private powerSave: boolean;
   /** What the friend was last told; null until our hello is out. */
   private toldPowerSave: boolean | null = null;
@@ -163,6 +170,11 @@ export class Room {
 
   /** What belongs to the link comes first: a game that throws must not hide it from the player. */
   private updateLive(s: ProtocolSession, tick: number): void {
+    if (this.v.stage === 'connecting') {
+      if (this.helloBy >= 0 && tick >= this.helloBy) this.hangUp();
+      // How well we hear a caller who may be anyone is no news for the player.
+      if (this.me === 0) return;
+    }
     const link = linkStage(s.silentMs());
     if (link !== this.v.link) this.set({ link });
     if (this.toldPowerSave !== null && this.toldPowerSave !== this.powerSave && s.sendReliable(this.codec.status(this.powerSave)).ok) {
@@ -290,6 +302,7 @@ export class Room {
     this.session_ = s;
     this.lost = null;
     this.hangupFrom = -1;
+    this.helloBy = -1;
     this.toldPowerSave = null;
     // Before any MatchPort exists, so the Room never misses an event because a
     // port was disposed in the middle of it. For the same reason a failure is
@@ -298,6 +311,7 @@ export class Room {
       this.lost = f;
     });
     s.onEstablished(() => {
+      this.helloBy = this.lastTick + HELLO_TIMEOUT_TICKS;
       if (this.me === 1) this.sendHello();
     });
     s.onReliable((b, off, len) => this.onReliable(b, off, len));
@@ -317,7 +331,10 @@ export class Room {
     this.finish({ kind: 'session', failure }, false);
   }
 
-  /** A message the friend needs cannot be sent. Closing the link is the only thing it will notice. */
+  /**
+   * Give up on this session: a message the friend needs cannot be sent, or no
+   * hello came. Closing the link is the only thing the other side will notice.
+   */
   private hangUp(): void {
     this.session_?.close();
     // It may have failed by itself since the last tick.
@@ -387,15 +404,25 @@ export class Room {
   }
 
   private onReliable(bytes: Uint8Array, offset: number, length: number): void {
-    if (this.v.stage === 'ended' || this.hangupFrom >= 0) return;
+    // Messages that waited for a lost one arrive together with it, also behind
+    // the one that made us hang up.
+    if (this.v.stage === 'ended' || this.hangupFrom >= 0 || this.session_?.state() !== 'established') return;
     if (length > 0 && !isRoomMessage(bytes[offset]!)) {
       // Without an open port it is the rest of a match we have already left.
       this.port?.deliver(bytes, offset, length);
       return;
     }
     const m = this.codec.decode(bytes, offset, length);
-    if (m === null || !this.fromRightRole(m)) this.finish({ kind: 'bad_message' }, true);
-    else this.onRoomMessage(m);
+    const bad = m === null || !this.fromRightRole(m);
+    if (this.me === 0 && this.v.stage === 'connecting' && (bad || m.type === RoomMsgType.ROOM_BYE)) {
+      // RFCOMM is insecure here: any phone in range can call. Until one has said
+      // a proper hello, it may not end the room, only lose its call.
+      this.hangUp();
+    } else if (bad) {
+      this.finish({ kind: 'bad_message' }, true);
+    } else {
+      this.onRoomMessage(m);
+    }
   }
 
   /** What no build of ours sends in the other phone's role. Anything else can at worst be late. */

@@ -1,5 +1,7 @@
 import { expect } from 'vitest';
 
+import { RoleIntent } from '../../protocol/constants';
+import { ProtocolSession } from '../../protocol/session';
 import { skewedClock } from '../../transport/fake/clocks';
 import { createFakeWorld } from '../../transport/fake/FakeNearby';
 import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
@@ -56,10 +58,13 @@ export function roomPair(o: RoomPairOpts = {}) {
   const games = o.games ?? [oneMove()];
   const loops: TickLoop[] = [];
 
-  const start = (room: Room, timer: TickTimer) => {
-    const loop = new TickLoop({ timer, onTick: (t) => room.tick(t) });
+  const drive = (timer: TickTimer, onTick: (tick: number) => void) => {
+    const loop = new TickLoop({ timer, onTick });
     loop.start();
     loops.push(loop);
+  };
+  const start = (room: Room, timer: TickTimer) => {
+    drive(timer, (t) => room.tick(t));
     return room;
   };
   const entropy = (stream: number) => {
@@ -74,10 +79,10 @@ export function roomPair(o: RoomPairOpts = {}) {
     }),
     sched
   );
-  /** Another phone that dials the host. */
-  const join = (n: number, code: string): Room => {
+  /** Another phone that dials the host, or the phone at `to`. */
+  const join = (n: number, code: string, to = HOST_ADDRESS): Room => {
     const address = `00:0${n}`;
-    const dialled = world.phone(`Guest ${n}`, address).dial(HOST_ADDRESS);
+    const dialled = world.phone(`Guest ${n}`, address).dial(to);
     return start(
       new Room({
         role: 'guest', code, clientId: n, nickname: 'Işıl 🎮', powerSave: true,
@@ -85,6 +90,17 @@ export function roomPair(o: RoomPairOpts = {}) {
       }),
       guestTimer
     );
+  };
+  /** A phone with a session but no Room: it says only what the test sends. A guest dials the host; a host listens at `00:0n`. */
+  const bare = (n: number, role: 'host' | 'guest'): ProtocolSession => {
+    const phone = world.phone(`Bare ${n}`, `00:0${n}`);
+    const transport = (role === 'host' ? phone.listen() : phone.dial(HOST_ADDRESS)).open();
+    const roleIntent = role === 'host' ? RoleIntent.HOST : RoleIntent.GUEST;
+    const session = new ProtocolSession({ transport, clock: sched, roleIntent, entropy: entropy(10 + n) });
+    session.start();
+    transport.connect();
+    drive(sched, (t) => session.pump(t));
+    return session;
   };
   const guest = join(2, o.guestCode ?? CODE);
   const rooms = [host, guest] as const;
@@ -123,7 +139,7 @@ export function roomPair(o: RoomPairOpts = {}) {
   };
 
   return {
-    sched, world, host, guest, rooms, join, run, runUntil, stages, reach, phases, reachPhase, startMatch, playRound, stop,
+    sched, world, host, guest, rooms, join, bare, run, runUntil, stages, reach, phases, reachPhase, startMatch, playRound, stop,
     link: world.link(HOST_ADDRESS, '00:02'),
   };
 }

@@ -5,7 +5,7 @@ import { MAX_FRAME, PacketType, PROTOCOL_VERSION, RoleIntent } from '../../proto
 import type { PeerConnector } from '../../transport/Nearby';
 import type { Transport } from '../../transport/Transport';
 import { MessageCodec } from '../match/messages';
-import { INTERMISSION_TICKS, type Room, type RoomView } from '../room/room';
+import { HELLO_TIMEOUT_TICKS, INTERMISSION_TICKS, type Room, type RoomView } from '../room/room';
 import { RefuseReason, RoomCodec } from '../room/roomMessages';
 import { movers } from './movers';
 import { nim } from './nim';
@@ -111,6 +111,106 @@ describe('Room: lobby', () => {
     expect(p.runUntil(() => p.guest.view().stage === 'ended', 5000)).toBe(true);
     p.run(1000);
     expect(p.host.view()).toMatchObject({ stage: 'connecting', peer: null });
+  });
+
+  describe('a caller the host has not accepted', () => {
+    /** A host that waits, a stranger with an established session, and what the host's onChange says from then on. */
+    const stranger = () => {
+      const p = roomPair({ guestCode: 'AAAA' });
+      p.run(1000); // the harness's own guest is refused and gone
+      const seen: RoomView[] = [];
+      p.host.onChange((v) => seen.push(v));
+      const s = p.bare(5, 'guest');
+      expect(p.runUntil(() => s.state() === 'established' && p.host.session()!.state() === 'established', 2000)).toBe(true);
+      const friendGetsIn = () => {
+        expect(seen).toEqual([]);
+        expect(p.host.view()).toMatchObject({ stage: 'connecting', link: 'ok', peer: null, end: null });
+        const friend = p.join(3, CODE);
+        expect(p.runUntil(() => friend.view().stage === 'lobby', 5000)).toBe(true);
+        expect(p.host.view()).toMatchObject({ stage: 'lobby', peer: { nickname: 'Işıl 🎮' } });
+      };
+      return { p, s, friendGetsIn };
+    };
+
+    it.each<[string, () => Uint8Array]>([
+      ['junk', () => Uint8Array.of(0x60, 1, 2)],
+      ['an empty message', () => new Uint8Array(0)],
+      ['a message its role may never send', () => lobby.gamePick(0xe1, 1)],
+      ['a goodbye', () => lobby.bye()],
+    ])('is dropped for %s, and the friend still gets in', (_name, bytes) => {
+      const { p, s, friendGetsIn } = stranger();
+      s.sendReliable(bytes());
+      p.run(300);
+      expect(s.state()).toBe('failed');
+      friendGetsIn();
+    });
+
+    it.each<[string, Uint8Array | null]>([
+      ['says nothing', null],
+      ['says legal things, but no hello', lobby.status(true).slice()],
+    ])('is dropped after HELLO_TIMEOUT_TICKS if it %s', (_name, bytes) => {
+      const { p, s, friendGetsIn } = stranger();
+      if (bytes) s.sendReliable(bytes);
+      const limit = (HELLO_TIMEOUT_TICKS * 1000) / 60;
+      p.run(limit - 200);
+      expect(s.state()).toBe('established');
+      p.run(400);
+      expect(s.state()).toBe('failed');
+      friendGetsIn();
+    });
+
+    it('may go dead without the host noticing', () => {
+      const { p, friendGetsIn } = stranger();
+      const link = p.world.link(HOST_ADDRESS, '00:05');
+      link.setOptions({ dropRate: 1 });
+      p.run(2500); // past the first link stage
+      expect(p.host.view().link).toBe('ok');
+      p.run(1500);
+      friendGetsIn();
+    });
+
+    it('stays dropped when a hello was waiting behind the junk', () => {
+      // The junk is lost once, so the hello waits for it and both are delivered together.
+      for (let lossMs = 5; lossMs <= 80; lossMs += 5) {
+        const { p, s, friendGetsIn } = stranger();
+        const link = p.world.link(HOST_ADDRESS, '00:05');
+        s.sendReliable(Uint8Array.of(0x60));
+        s.sendReliable(lobby.hello(CODE, 5, false, 'Sly'));
+        link.setOptions({ dropRate: 1 });
+        p.run(lossMs);
+        link.setOptions({ dropRate: 0 });
+        p.run(1500);
+        friendGetsIn();
+      }
+    });
+  });
+
+  it('a guest whose host never answers gives up', () => {
+    const p = roomPair();
+    const host = p.bare(5, 'host');
+    const guest = p.join(3, CODE, '00:05');
+    const limit = (HELLO_TIMEOUT_TICKS * 1000) / 60;
+    p.run(limit - 200);
+    expect(host.state()).toBe('established');
+    expect(guest.view().stage).toBe('connecting');
+    p.run(1000);
+    expect(guest.view()).toMatchObject({ stage: 'ended', end: UNRESPONSIVE });
+    expect(guest.session()).toBeNull();
+    expect(host.state()).toBe('failed');
+  });
+
+  it('bad: a normal join is far from the hello timeout', () => {
+    let slowest = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const p = roomPair({ options: 'bad', seed });
+      expect(p.runUntil(() => p.rooms.some((r) => r.session()!.state() === 'established'), 5000), `seed ${seed}`).toBe(true);
+      const from = p.sched.now();
+      p.reach('lobby');
+      slowest = Math.max(slowest, p.sched.now() - from);
+      p.run(HELLO_TIMEOUT_TICKS * 17 + 500);
+      expect(p.stages(), `seed ${seed}`).toEqual(['lobby', 'lobby']);
+    }
+    expect(slowest).toBeLessThan((HELLO_TIMEOUT_TICKS * 1000) / 60 / 2);
   });
 
   it('a host that listens again first lets its REJECT go out', () => {
