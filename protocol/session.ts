@@ -73,6 +73,10 @@ export type SessionStats = {
   /** Frames our coalescing queue overwrote or discarded before writing them. */
   queueReplaced: number;
   queueDropped: number;
+  /** Frames handed to the transport. */
+  sent: number;
+  /** Valid frames that arrived, of any type. */
+  received: number;
   offsetMs: number;
   synced: boolean;
   /**
@@ -151,6 +155,8 @@ export class ProtocolSession {
     maxQueueDepth: 0,
     queueReplaced: 0,
     queueDropped: 0,
+    sent: 0,
+    received: 0,
     offsetMs: 0,
     synced: false,
     lost: 0,
@@ -312,6 +318,7 @@ export class ProtocolSession {
     s.maxQueueDepth = this.queue.maxDepth;
     s.queueReplaced = this.queue.replaced;
     s.queueDropped = this.queue.dropped;
+    s.sent = this.queue.sent;
     s.offsetMs = this.clockSync.offsetMs();
     s.synced = this.clockSync.synced();
     return s;
@@ -387,6 +394,7 @@ export class ProtocolSession {
     const p = r.value;
     const now = this.clock.now();
     this.lastRxAt = now;
+    this.st_.received++;
 
     if (this.peerSeq >= 0 && seqNewer(p.seq, this.peerSeq)) this.st_.lost += ((p.seq - this.peerSeq) & 0xffff) - 1;
     if (this.peerSeq < 0 || seqNewer(p.seq, this.peerSeq)) this.peerSeq = p.seq;

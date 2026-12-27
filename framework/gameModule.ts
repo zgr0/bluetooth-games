@@ -1,6 +1,8 @@
 /**
- * The contract every game implements. A game is a pure, deterministic reducer
- * plus a few pure accessors; it never sees the network, the clock or the UI.
+ * The contracts games implement: GameModule for turn-based games,
+ * RealtimeGameModule for games that move on every tick. Either way a game is a
+ * deterministic simulation plus a few pure accessors; it never sees the
+ * network, the clock or the UI.
  *
  * Determinism (CLAUDE.md → Hard invariants), enforced by the determinism suite:
  * - integer / fixed-point math only, no floats;
@@ -24,7 +26,8 @@ export const PLAYER_COUNT = 2;
 
 export type GameResult = { readonly kind: 'win'; readonly player: PlayerIndex } | { readonly kind: 'draw' };
 
-export interface GameModule<S, V, I> {
+/** What both kinds of game have in common. */
+interface GameBase<S, I> {
   /** u8, sent in MATCH_START so both phones agree on what they are playing. */
   readonly id: number;
   /** u8. Bump on any rules change: peers on different rules refuse each other. */
@@ -32,19 +35,6 @@ export interface GameModule<S, V, I> {
   readonly name: string;
   /** Upper bound of `serialize` output; the framework sizes its scratch buffer from it. */
   readonly maxStateBytes: number;
-
-  /** Initial state for a round. `seed` is never 0. */
-  init(seed: number): S;
-
-  /**
-   * Advance one tick. Pure: must not mutate `state` or `inputs` (rollback
-   * replays old states).
-   *
-   * Returns the IDENTICAL object when the inputs change nothing (no input,
-   * illegal move, terminal state). The framework relies on `next !== state`
-   * to mean "this input was accepted", and it keeps idle ticks allocation-free.
-   */
-  step(state: Readonly<S>, inputs: Readonly<Inputs>, tick: number): S;
 
   isTerminal(state: Readonly<S>): boolean;
 
@@ -58,8 +48,32 @@ export interface GameModule<S, V, I> {
    */
   serialize(state: Readonly<S>, out: Uint8Array): number;
 
-  /** Map a UI intent (e.g. "tapped cell 4") to a u16 input code; 0 if the intent is not a valid input. */
+  /**
+   * Map a UI intent (e.g. "tapped cell 4") to a u16 input code; 0 if the intent is not a valid input.
+   *
+   * Realtime games: encode what is HELD ("stick left, fire down"), not events
+   * ("fired"). The code repeats every tick until it changes, and rollback guesses
+   * the peer's next input as "same as the last one" — an event would be guessed
+   * to happen again on every tick.
+   */
   encodeInput(intent: I): number;
+}
+
+/** A turn-based game, run by MatchController. */
+export interface GameModule<S, V, I> extends GameBase<S, I> {
+  readonly realtime?: undefined;
+
+  /** Initial state for a round. `seed` is never 0. */
+  init(seed: number): S;
+
+  /**
+   * Advance one tick. Pure: must not mutate `state` or `inputs`.
+   *
+   * Returns the IDENTICAL object when the inputs change nothing (no input,
+   * illegal move, terminal state). The framework relies on `next !== state`
+   * to mean "this input was accepted", and it keeps idle ticks allocation-free.
+   */
+  step(state: Readonly<S>, inputs: Readonly<Inputs>, tick: number): S;
 
   /** Render hooks. Pure snapshots for the UI; never feed back into the sim. */
   readonly render: {
@@ -67,5 +81,36 @@ export interface GameModule<S, V, I> {
   };
 }
 
+/**
+ * A realtime game, run by RealtimeController.
+ *
+ * Its state changes on every tick, so returning a new one from `step` would
+ * allocate 60 times a second and more during a rollback. Instead the framework
+ * creates a fixed set of states once and the game writes into them.
+ *
+ * There is no `render` hook for the same reason: the UI reads the state itself.
+ */
+export interface RealtimeGameModule<S, I> extends GameBase<S, I> {
+  readonly realtime: true;
+
+  /** A blank state to write into. The framework calls this before a round, never during one. */
+  createState(): S;
+
+  /** Write the initial state for a round into `out`. `seed` is never 0. */
+  init(seed: number, out: S): void;
+
+  /**
+   * Advance one tick: read `state`, write the result into `out`.
+   *
+   * - `out` is never `state`, and `state` and `inputs` must not be modified:
+   *   rollback goes back to old states.
+   * - `out` still holds some older tick, so write EVERY field, also when nothing
+   *   changed. A field left out desyncs the phones after the first rollback.
+   * - Once terminal, `out` becomes a copy of `state`, whatever the inputs.
+   * - Must not allocate.
+   */
+  step(state: Readonly<S>, inputs: Readonly<Inputs>, tick: number, out: S): void;
+}
+
 /** Erased form for registries and the framework, which never look inside S/V/I. */
-export type AnyGameModule = GameModule<any, any, any>;
+export type AnyGameModule = GameModule<any, any, any> | RealtimeGameModule<any, any>;

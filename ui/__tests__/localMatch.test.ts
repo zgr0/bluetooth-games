@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProfileName } from '../../transport/fake/profiles';
-import { createLocalMatch, MAX_CATCH_UP_MS, type LocalMatch } from '../demo/localMatch';
+import { createLocalMatch, type LocalMatch } from '../demo/localMatch';
+import { MAX_CATCH_UP_MS } from '../demo/localPhones';
 
 /** Pace the match like the screen does: a wall-clock timer every 16 ms. */
 function runFor(m: LocalMatch, startMs: number, ms: number, each?: () => void): number {
@@ -66,5 +67,15 @@ describe('on-device demo: player vs simulated phone', () => {
     runFor(m, t, 1000);
     expect(m.host.snapshot().phase).toEqual({ kind: 'ended', reason: { kind: 'left' } });
     expect(m.guest.snapshot().phase).toEqual({ kind: 'ended', reason: { kind: 'peer_left' } });
+  });
+
+  it('logs one BTGAME_METRIC line per second', () => {
+    const lines: string[] = [];
+    const m = createLocalMatch({ profile: 'typical', seed: 4, onMetric: (l) => lines.push(l) });
+    runFor(m, 0, 5000);
+    expect(lines).toHaveLength(4); // the 5th is due at 5000 ms, just past the end
+    expect(lines.at(-1)).toMatch(/^BTGAME_METRIC rtt_p50=\d+ rtt_p95=\d+ rtt_p99=\d+ jitter=\d+ queue=[01] rollbacks=0 tick=\d+$/);
+    expect(m.matchStats()).toEqual({ rollbacks: 0, tick: expect.any(Number) });
+    m.dispose();
   });
 });

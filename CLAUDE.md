@@ -67,7 +67,12 @@ These are not style preferences. Violating any of them produces bugs that appear
 
 ### Protocol
 
-- Host is authoritative for game state. Guest predicts locally and reconciles.
+- The host owns the match lifecycle: starting rounds, rematches.
+- Turn-based games (`MatchController`): host is authoritative for game state.
+  Guest predicts locally and reconciles.
+- Realtime games (`RealtimeController`): both phones simulate the same two input
+  streams with rollback, neither overrides the other, and state hashes verify
+  they agree. Results are read from confirmed ticks only, never from a guess.
 - Every packet carries a sequence number and tick number.
 - The handshake carries a **protocol version byte**. Any change to the wire
   format requires bumping it and updating `docs/wire-format.md` in the same

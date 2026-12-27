@@ -1,22 +1,15 @@
-import type { ProtocolSession, SessionFailure } from '../../protocol/session';
 import type { Unsubscribe } from '../../transport/Transport';
 import { PLAYER_COUNT, type GameModule, type PlayerIndex } from '../gameModule';
 import { hashState } from '../sim/hash';
 import type { InputEvent } from '../sim/replay';
-import { seedForRound } from '../sim/seed';
-import { INITIAL_PHASE, transition, type EndReason, type LobbyEvent, type Phase } from './lobbyFsm';
-import { ByeReason, MessageCodec, MsgType, type ByeReasonId } from './messages';
+import type { Phase } from './lobbyFsm';
+import { MatchLifecycle, type LifecycleSession } from './matchLifecycle';
+import { MsgType, type DecodedMsg } from './messages';
+
+export { BYE_ACK_TIMEOUT_TICKS, PEER_BYE_LINGER_TICKS } from './matchLifecycle';
 
 /** The slice of ProtocolSession the turn loop uses. */
-export type MatchSession = Pick<
-  ProtocolSession,
-  'onEstablished' | 'onReliable' | 'onFailed' | 'sendReliable' | 'pendingReliable' | 'close' | 'role' | 'seed' | 'state' | 'failure'
->;
-
-/** After our BYE: hang up once it is ACKed, or after this many ticks regardless. */
-export const BYE_ACK_TIMEOUT_TICKS = 30;
-/** After the peer's BYE: keep pumping this long so our ACK for it goes out. */
-export const PEER_BYE_LINGER_TICKS = 6;
+export type MatchSession = LifecycleSession;
 
 export type MatchSnapshot<V> = {
   readonly phase: Phase;
@@ -41,103 +34,77 @@ export type MatchSnapshot<V> = {
  *     at the commit's tick and checks the state hash. A mismatch is a desync
  *     and ends the match on the spot, at the move that caused it.
  *
- * Lifecycle (rematch, leave, link loss) lives here, not in the game: the
- * game only ever sees init/step.
+ * Lifecycle (rounds, rematch, leave, link loss) lives in MatchLifecycle, not
+ * in the game: the game only ever sees init/step.
  *
  * Call `update(tick)` once per TickLoop tick, before `session.pump(tick)`,
  * and make sure the pump runs even if update throws (see TickLoopConfig).
  */
 export class MatchController<S, V, I> {
-  private phase: Phase = INITIAL_PHASE;
-  private me: PlayerIndex | null = null;
-  private baseSeed = 0;
-  private round = 0;
+  private readonly life: MatchLifecycle;
   private state: S | null = null;
   private predicted: S | null = null;
-  private readonly score: [number, number] = [0, 0];
   private log: InputEvent[] = [];
 
-  private lastTick = 0;
   private roundStartTick = 0;
   /** Round tick of the last commit; -1 before the first of the round. */
   private lastCommitTick = -1;
-  /** -1: no hang-up scheduled. */
-  private hangupFrom = -1;
-  private hangupMin = 0;
-  private hangupMax = 0;
-  private closed = false;
 
   private readonly inputs = new Uint16Array(PLAYER_COUNT);
   private readonly scratch: Uint8Array;
-  private readonly codec = new MessageCodec();
-  private readonly subs: Unsubscribe[] = [];
   private readonly listeners: ((s: MatchSnapshot<V>) => void)[] = [];
   private snap: MatchSnapshot<V> | null = null;
 
   constructor(
-    private readonly session: MatchSession,
+    session: MatchSession,
     private readonly module: GameModule<S, V, I>
   ) {
     this.scratch = new Uint8Array(module.maxStateBytes);
-    this.subs.push(
-      session.onEstablished(() => this.onEstablished()),
-      session.onFailed((f) => this.onSessionFailed(f)),
-      session.onReliable((b, off, len) => this.onMessage(b, off, len))
-    );
-    if (session.state() === 'established') this.onEstablished();
-    const f = session.failure();
-    if (f) this.onSessionFailed(f);
+    this.life = new MatchLifecycle(session, module, {
+      chooseStartAt: () => 0,
+      beginRound: (seed) => this.beginRound(seed),
+      onRoundMessage: (m) => this.onRoundMessage(m),
+      roundTick: () => this.roundTick(),
+      changed: () => this.changed(),
+    });
   }
 
   // --- driving -----------------------------------------------------------------
 
   /** Once per tick, before `session.pump(tick)`. */
   update(tick: number): void {
-    this.lastTick = tick;
-    if (this.phase.kind === 'lobby' && this.me === 0) this.startRound(0);
-    if (this.hangupFrom >= 0 && !this.closed) {
-      const waited = tick - this.hangupFrom;
-      if (waited >= this.hangupMin && (this.session.pendingReliable() === 0 || waited >= this.hangupMax)) {
-        this.closed = true;
-        this.session.close();
-      }
-    }
+    this.life.update(tick);
   }
 
   /** Local player's move. False if it is not a legal move right now (nothing is sent). */
   submit(intent: I): boolean {
-    if (this.phase.kind !== 'playing' || this.state === null || this.me === null) return false;
+    const me = this.life.me();
+    if (this.life.phase().kind !== 'playing' || this.state === null || me === null) return false;
     const input = this.module.encodeInput(intent);
     if (input === 0) return false;
-    if (this.me === 0) return this.hostApply(0, input);
+    if (me === 0) return this.hostApply(0, input);
 
     if (this.predicted !== null) return false; // one move in flight at a time
     const next = this.stepWith(this.state, 1, input, this.roundTick());
     if (next === this.state) return false;
-    if (!this.send(this.codec.moveReq(this.round, input))) return false;
+    if (!this.life.send(this.life.codec.moveReq(this.life.round(), input))) return false;
     this.predicted = next;
     this.changed();
     return true;
   }
 
   requestRematch(): boolean {
-    const p = this.phase;
-    if (p.kind !== 'round_over' || p.localRematch) return false;
-    if (!this.send(this.codec.rematchReq(p.round))) return false;
-    this.go({ type: 'rematch_local' });
-    if (this.me === 0) this.maybeStartRematch();
-    return true;
+    return this.life.requestRematch();
   }
 
   /** Graceful leave: tell the peer, hang up once it has heard us. */
   leave(): void {
-    if (this.phase.kind === 'ended') return;
-    this.endWithBye(ByeReason.LEAVE, { kind: 'left' });
+    this.life.leave();
   }
 
   /** Stop listening to the session (does not hang up). */
   dispose(): void {
-    for (const off of this.subs.splice(0)) off();
+    this.life.dispose();
   }
 
   // --- reading -----------------------------------------------------------------
@@ -145,11 +112,12 @@ export class MatchController<S, V, I> {
   snapshot(): MatchSnapshot<V> {
     if (this.snap) return this.snap;
     const shown = this.predicted ?? this.state;
+    const me = this.life.me();
     this.snap = {
-      phase: this.phase,
-      me: this.me,
-      score: [this.score[0], this.score[1]],
-      view: shown !== null && this.me !== null ? this.module.render.view(shown, this.me) : null,
+      phase: this.life.phase(),
+      me,
+      score: this.life.score(),
+      view: shown !== null && me !== null ? this.module.render.view(shown, me) : null,
       awaitingHost: this.predicted !== null,
     };
     return this.snap;
@@ -174,7 +142,7 @@ export class MatchController<S, V, I> {
 
   /** Seed of the current round. */
   roundSeed(): number {
-    return seedForRound(this.baseSeed, this.round);
+    return this.life.roundSeed();
   }
 
   /** Committed inputs of the current round, replayable with framework/sim/replay. */
@@ -185,7 +153,7 @@ export class MatchController<S, V, I> {
   // --- internals ---------------------------------------------------------------
 
   private roundTick(): number {
-    return this.lastTick - this.roundStartTick;
+    return this.life.lastTick() - this.roundStartTick;
   }
 
   private stepWith(s: S, player: PlayerIndex, input: number, tick: number): S {
@@ -194,40 +162,12 @@ export class MatchController<S, V, I> {
     return this.module.step(s, this.inputs, tick);
   }
 
-  private onEstablished(): void {
-    const role = this.session.role();
-    if (role === null || this.phase.kind !== 'connecting') return;
-    this.me = role === 'host' ? 0 : 1;
-    this.baseSeed = this.session.seed();
-    this.go({ type: 'established' });
-  }
-
-  private onSessionFailed(f: SessionFailure): void {
-    // After our own BYE or the peer's, the link going down is expected.
-    this.closed = true;
-    this.go({ type: 'end', reason: { kind: 'session', failure: f } });
-  }
-
-  /** Host: begin round `r`. */
-  private startRound(r: number): void {
-    const seed = seedForRound(this.baseSeed, r);
-    if (!this.send(this.codec.matchStart(this.module.id, this.module.version, r & 0xff, seed))) return;
-    this.beginRound(r, seed);
-  }
-
-  private beginRound(r: number, seed: number): void {
-    this.round = r & 0xff;
-    this.roundStartTick = this.lastTick;
+  private beginRound(seed: number): void {
+    this.roundStartTick = this.life.lastTick();
     this.state = this.module.init(seed);
     this.predicted = null;
     this.log = [];
     this.lastCommitTick = -1;
-    this.go({ type: 'round_started', round: this.round });
-  }
-
-  private maybeStartRematch(): void {
-    const p = this.phase;
-    if (p.kind === 'round_over' && p.localRematch && p.peerRematch) this.startRound((p.round + 1) & 0xff);
   }
 
   /** Host: try a move; commit and broadcast it if `step` accepts it. */
@@ -242,7 +182,7 @@ export class MatchController<S, V, I> {
     const next = this.stepWith(s, player, input, tick);
     if (next === s) return false;
     const hash = hashState(this.module, next, this.scratch);
-    if (!this.send(this.codec.commit(this.round, tick, player, input, hash))) return false;
+    if (!this.life.send(this.life.codec.commit(this.life.round(), tick, player, input, hash))) return false;
     this.commit(next, tick, player, input);
     return true;
   }
@@ -255,126 +195,43 @@ export class MatchController<S, V, I> {
       // A guest move still in flight lost the race to the round's last
       // commit; the host drops it (round over), so no answer will come.
       this.predicted = null;
-      const result = this.module.result(next)!;
-      if (result.kind === 'win') this.score[result.player]++;
-      this.go({ type: 'round_finished', result });
+      this.life.finishRound(this.module.result(next)!);
     } else {
       this.changed();
     }
   }
 
-  private onMessage(bytes: Uint8Array, offset: number, length: number): void {
-    if (this.phase.kind === 'ended') return;
-    const c = this.codec;
-    if (!c.decode(bytes, offset, length)) return this.endWith({ kind: 'bad_message' });
-    const m = c.msg;
-    const host = this.me === 0;
-    const p = this.phase;
+  private onRoundMessage(m: Readonly<DecodedMsg>): void {
+    const host = this.life.me() === 0;
+    const current = this.life.phase().kind === 'playing' && m.round === this.life.round();
 
     switch (m.type) {
-      case MsgType.BYE:
-        return this.onBye(m.reason);
-
-      case MsgType.MATCH_START: {
-        if (host) return this.endWith({ kind: 'bad_message' });
-        const expected = p.kind === 'lobby' ? 0 : p.kind === 'round_over' ? (p.round + 1) & 0xff : -1;
-        if (m.round !== expected) return this.endWith({ kind: 'bad_message' });
-        if (m.gameId !== this.module.id || m.gameVersion !== this.module.version) {
-          return this.endWithBye(ByeReason.GAME_MISMATCH, { kind: 'game_mismatch' });
-        }
-        if (m.seed !== seedForRound(this.baseSeed, m.round)) {
-          return this.endWithBye(ByeReason.DESYNC, { kind: 'desync', tick: 0 });
-        }
-        return this.beginRound(m.round, m.seed);
-      }
-
-      case MsgType.REMATCH_REQ:
-        if (p.kind !== 'round_over' || m.round !== p.round) return; // stale
-        this.go({ type: 'rematch_peer' });
-        if (host) this.maybeStartRematch();
-        return;
-
       case MsgType.MOVE_REQ:
-        if (!host) return this.endWith({ kind: 'bad_message' });
-        if (p.kind !== 'playing' || m.round !== this.round) return; // stale round
-        if (!this.hostApply(1, m.input)) this.send(c.moveNack(m.round));
+        if (!host) return this.life.endBadMessage();
+        if (!current) return; // stale round
+        if (!this.hostApply(1, m.input)) this.life.send(this.life.codec.moveNack(m.round));
         return;
 
       case MsgType.MOVE_NACK:
-        if (host) return this.endWith({ kind: 'bad_message' });
-        if (p.kind !== 'playing' || m.round !== this.round || this.predicted === null) return;
+        if (host) return this.life.endBadMessage();
+        if (!current || this.predicted === null) return;
         this.predicted = null;
         return this.changed();
 
       default: {
         // COMMIT
-        if (host) return this.endWith({ kind: 'bad_message' });
-        if (p.kind !== 'playing' || m.round !== this.round) return;
-        if (m.tick <= this.lastCommitTick) return this.endWith({ kind: 'bad_message' });
+        if (host) return this.life.endBadMessage();
+        if (!current) return;
+        if (m.tick <= this.lastCommitTick) return this.life.endBadMessage();
         const s = this.state!;
         const next = this.stepWith(s, m.player, m.input, m.tick);
         // The host accepted this input; if our step() ignores it or lands on a
         // different state, the two sims have diverged. Stop here, at the move.
-        if (next === s || hashState(this.module, next, this.scratch) !== m.hash) {
-          return this.endWithBye(ByeReason.DESYNC, { kind: 'desync', tick: m.tick });
-        }
+        if (next === s || hashState(this.module, next, this.scratch) !== m.hash) return this.life.endDesync(m.tick);
         if (m.player === 1) this.predicted = null;
         return this.commit(next, m.tick, m.player, m.input);
       }
     }
-  }
-
-  private onBye(reason: ByeReasonId): void {
-    const r: EndReason =
-      reason === ByeReason.GAME_MISMATCH
-        ? { kind: 'game_mismatch' }
-        : reason === ByeReason.DESYNC
-          ? { kind: 'desync', tick: this.roundTick() }
-          : { kind: 'peer_left' };
-    this.go({ type: 'end', reason: r });
-    this.scheduleHangup(PEER_BYE_LINGER_TICKS, PEER_BYE_LINGER_TICKS);
-  }
-
-  private endWithBye(reason: ByeReasonId, end: EndReason): void {
-    // Not via send(): a BYE the channel refuses must not replace the real
-    // reason (desync, mismatch) with send_failed. Without it we just hang up.
-    const sent = this.session.sendReliable(this.codec.bye(reason)).ok;
-    this.go({ type: 'end', reason: end });
-    if (sent) {
-      this.scheduleHangup(0, BYE_ACK_TIMEOUT_TICKS);
-    } else {
-      this.closed = true;
-      this.session.close();
-    }
-  }
-
-  /** End without a BYE (the peer misbehaved): hang up now. */
-  private endWith(reason: EndReason): void {
-    this.go({ type: 'end', reason });
-    this.closed = true;
-    this.session.close();
-  }
-
-  private scheduleHangup(minTicks: number, maxTicks: number): void {
-    if (this.hangupFrom >= 0) return;
-    this.hangupFrom = this.lastTick;
-    this.hangupMin = minTicks;
-    this.hangupMax = maxTicks;
-  }
-
-  private send(bytes: Uint8Array): boolean {
-    const r = this.session.sendReliable(bytes);
-    if (r.ok) return true;
-    // not_established: the session is failing and onFailed will end the match.
-    if (r.error.kind !== 'not_established') this.endWith({ kind: 'send_failed' });
-    return false;
-  }
-
-  private go(e: LobbyEvent): void {
-    const next = transition(this.phase, e);
-    if (next === this.phase) return;
-    this.phase = next;
-    this.changed();
   }
 
   private changed(): void {

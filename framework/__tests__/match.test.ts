@@ -242,12 +242,12 @@ describe('match controller (turn loop)', () => {
       ['unknown type to guest', (m) => m.hostSession.sendReliable(Uint8Array.of(0x7f)), 'guest'],
       ['COMMIT sent to the host', (m) => m.guestSession.sendReliable(codec.commit(0, 1, 0, 1, 0)), 'host'],
       ['MOVE_REQ sent to the guest', (m) => m.hostSession.sendReliable(codec.moveReq(0, 1)), 'guest'],
-      ['MATCH_START sent to the host', (m) => m.guestSession.sendReliable(codec.matchStart(0xe0, 1, 0, 1)), 'host'],
+      ['MATCH_START sent to the host', (m) => m.guestSession.sendReliable(codec.matchStart(0xe0, 1, 0, 1, 0)), 'host'],
       ['MOVE_NACK sent to the host', (m) => m.guestSession.sendReliable(codec.moveNack(0)), 'host'],
-      ['MATCH_START with seed 0', (m) => m.hostSession.sendReliable(Uint8Array.of(0x01, 0xe0, 1, 1, 0, 0, 0, 0)), 'guest'],
+      ['MATCH_START with seed 0', (m) => m.hostSession.sendReliable(Uint8Array.of(0x01, 0xe0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0)), 'guest'],
       ['COMMIT for player 2', (m) => m.hostSession.sendReliable(Uint8Array.of(0x03, 0, 0, 0, 0, 9, 2, 0, 1, 0, 0, 0, 0)), 'guest'],
       ['BYE with an unknown reason', (m) => m.hostSession.sendReliable(Uint8Array.of(0x06, 3)), 'guest'],
-      ['MATCH_START for a round out of sequence', (m) => m.hostSession.sendReliable(codec.matchStart(0xe0, 1, 7, 1)), 'guest'],
+      ['MATCH_START for a round out of sequence', (m) => m.hostSession.sendReliable(codec.matchStart(0xe0, 1, 7, 1, 0)), 'guest'],
       [
         'COMMIT whose tick does not advance',
         (m) => {
@@ -271,7 +271,7 @@ describe('match controller (turn loop)', () => {
     const m = matchPair({ host: nim() });
     m.runUntil(() => m.guest.snapshot().phase.kind === 'playing', 3000);
     m.runUntil(() => m.guest.snapshot().phase.kind === 'round_over', 10_000, bots(m.host, m.guest, 8));
-    m.hostSession.sendReliable(new MessageCodec().matchStart(0xe0, 1, 1, 12345));
+    m.hostSession.sendReliable(new MessageCodec().matchStart(0xe0, 1, 1, 12345, 0));
     m.run(500);
     expect(m.guest.snapshot().phase).toEqual({ kind: 'ended', reason: { kind: 'desync', tick: 0 } });
   });

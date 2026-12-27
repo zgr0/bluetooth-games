@@ -169,6 +169,24 @@ describe('ProtocolSession end to end', () => {
     expect(maxGap).toBeLessThanOrEqual(17);
   });
 
+  it('counts frames sent and received: equal on a clean link, short by the lost ones on a bad one', () => {
+    const clean = pair({ options: 'good', connect: 'before' });
+    clean.run(5000);
+    for (const [tx, rx] of [[clean.a, clean.b], [clean.b, clean.a]] as const) {
+      // Every pump's frame is accounted for: written, overwritten, discarded or still waiting.
+      const s = tx.stats();
+      expect(s.sent + s.queueReplaced + s.queueDropped + s.queueDepth).toBe(s.pumps);
+      // Only what is still in the air (15 ms one way) may be missing.
+      expect(tx.stats().sent - rx.stats().received).toBeGreaterThanOrEqual(0);
+      expect(tx.stats().sent - rx.stats().received).toBeLessThanOrEqual(2);
+    }
+    const bad = pair({ options: 'bad', seed: 5 });
+    bad.run(20_000);
+    const missing = bad.a.stats().sent - bad.b.stats().received;
+    expect(bad.b.stats().lost).toBeGreaterThan(0);
+    expect(missing).toBeGreaterThanOrEqual(bad.b.stats().lost);
+  });
+
   it('guest bursts PINGs to sync its clock; host pings every 250 ms', () => {
     const { a, b, run } = pair({ options: 'good' });
     // Burst of 32 PINGs (some pumps go to PONGs for the host's pings), then 250 ms cadence.

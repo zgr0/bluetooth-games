@@ -8,24 +8,24 @@ Bluetooth Classic **RFCOMM** carries the game data (~20–40 ms round trip).
 BLE is only used to find the other phone. iOS is out of scope, because it
 cannot do RFCOMM.
 
-## Status (v0.1.0, wire protocol v2)
+## Status (v0.1.0, wire protocol v3)
 
 | Layer | State |
 |---|---|
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, and a 60 Hz send loop that coalesces writes. |
-| `framework/` | Done. `GameModule` interface, 60 Hz tick loop, host-authoritative turn loop, rematch, graceful leave, FNV-1a state hashing, replay harness. |
-| `games/` | Tic-tac-toe, the first game. |
-| `ui/` | Demo screen: you play tic-tac-toe against a simulated second phone (see below), plus the messages shown when a match ends. |
+| `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, rematch, graceful leave, FNV-1a state hashing, replay harness, metrics line. |
+| `games/` | Tic-tac-toe (turn-based) and Pong (realtime, first to 7). |
+| `ui/` | Demo screen: you play Pong or tic-tac-toe against a simulated second phone (see below), plus the messages shown when a match ends. Pong is drawn with Skia and runs on its own worker thread. |
 | `native/` (Kotlin RFCOMM module) | **Not written yet.** |
 
 **What this means in practice:** everything above the radio runs and is
 tested on this machine against `FakeTransport`. On a phone, the app runs a
-**demo**. You play tic-tac-toe as the host against a simulated second phone
+**demo**. You play Pong or tic-tac-toe as the host against a simulated second phone
 that runs inside the same app, linked by `FakeTransport` with a latency
 profile you choose. Everything between the two players is the real stack:
-handshake, framing, reliable channel, keepalives, 60 Hz tick loop and turn
-loop. Only the radio is fake. Two real phones cannot play each other until
+handshake, framing, reliable channel, keepalives, 60 Hz tick loop, and the
+turn or rollback loop. Only the radio is fake. Two real phones cannot play each other until
 the native Bluetooth module exists.
 
 ## Dependencies
@@ -66,8 +66,11 @@ Dev:
 | `eslint-config-expo` | ^58.0.4 |
 | `@types/react` | ~19.3.0 |
 
-These are planned (see `CLAUDE.md`) but **not installed yet**:
-react-native-skia (rendering), Reanimated (tick-loop worklets), Zustand (UI
+| `@shopify/react-native-skia` | 2.14.0 |
+| `react-native-reanimated` | 4.7.1 |
+| `react-native-worklets` | 0.13.3 |
+
+These are planned (see `CLAUDE.md`) but **not installed yet**: Zustand (UI
 state), MMKV (storage).
 
 ## Setup
@@ -153,20 +156,55 @@ Then in the dev launcher, enter `http://localhost:8081`.
 
 ### The demo screen
 
-- Tap a cell to move. The simulated friend thinks for about 0.7 s, then
-  plays a random free cell.
+- The two tabs at the top pick the game.
+- **Pong:** drag on the field, your paddle is the blue one at the bottom. First
+  to 7 wins the round. The points shown come from confirmed ticks, so on a slow
+  link they change slightly after the ball leaves the field.
+- **Tic-tac-toe:** tap a cell to move. The simulated friend thinks for about
+  0.7 s, then plays a random free cell.
 - The **Good / Typical / Bad** chips switch the fake link's latency profile.
-  Switching starts a new match. On **Bad** (150 ms, 2 % loss), your move takes
-  a visible moment to be confirmed.
+  Switching starts a new match. On **Bad** (150 ms, 2 % loss), a tic-tac-toe
+  move takes a visible moment to be confirmed; in Pong your own paddle can trail
+  by up to 50 ms, and corrected guesses about the other player are drawn as a
+  quick glide of their paddle and the ball. In your half the ball is always
+  drawn exactly where the sim has it.
 - **Rematch** starts the next round once both sides want one (the friend
-  always does). **Leave** sends the goodbye message, and **New match** starts
-  over.
-- The bottom line shows the link's measured RTT as p50 / p95 / p99. It never
-  shows an average.
+  always does). In tic-tac-toe, **Leave** sends the goodbye message, and
+  **New match** starts over.
+- The debug HUD at the bottom shows RTT p50 / p95 / p99 (never an average),
+  jitter, queue depth now and at its peak, rollbacks, and frames sent and
+  received. It updates once per second; tap it to collapse. The link is
+  simulated, so these are not radio numbers.
+- The same numbers go to logcat once per second as a `BTGAME_METRIC` line under
+  the `BTGAME` tag, which `npm run bench` reads. Sent/received is on the HUD only.
+- **Worker / JS thread** (Pong) pick where the whole match runs: session,
+  netcode and sim. **JS load** blocks the JS thread for 120 ms every 400 ms. The
+  HUD's last line is the wall-clock time between sim ticks; 17 ms is perfect.
+  Look there, not at the RTT, to compare the two: the simulated link runs in
+  virtual time, so its RTT looks fine even while the game is frozen. The same
+  numbers go to logcat as `BTGAME_SIM`.
 
-Code: `ui/DemoScreen.tsx` (the screen) and `ui/demo/localMatch.ts` (wires the
-two simulated phones and paces them to the wall clock). The demo is tested
-in `ui/__tests__/localMatch.test.ts`.
+Code: `ui/DemoScreen.tsx` (tabs and chips), `ui/PongDemo.tsx`,
+`ui/TicTacToeDemo.tsx`, and `ui/demo/`: `localPhones.ts` wires the two
+simulated phones and paces them to the wall clock, `localPong.ts` and
+`localMatch.ts` put a game on top, `pongHost.ts` is a whole Pong match that does
+not know which thread it is on. Tests: `ui/__tests__/localPong.test.ts`,
+`localMatch.test.ts`, `pongHost.test.ts` and `pongField.test.ts` (field to
+screen and back).
+
+### The worker thread
+
+`ui/worker/` runs Pong on its own thread (react-native-worklets, Bundle Mode).
+Tic-tac-toe still runs on the JS thread.
+
+- Only files in `ui/worker/` may import our modules inside a worklet
+  (`babel.config.js`). `ui/__tests__/workletImports.test.ts` checks that they do.
+- Nothing the worker loads may import React Native or Expo. Logging goes back to
+  the JS thread.
+- `babel.config.js` and `metro.config.js` each hold a workaround for Worklets
+  0.13, with the reason next to it. Try removing both when upgrading Worklets.
+- If the bundler complains about a missing file in `.worklets`, run
+  `npx expo start --clear`.
 
 ### Two phones over USB (debugging)
 
@@ -176,6 +214,13 @@ With two phones attached, give each command a target serial:
 adb -s <serial> install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s <serial> logcat -s BTGAME:V
 ```
+
+`npm run tap` plays one round of Pong on every attached phone at once and checks
+that metric lines arrive (`-- --game ttt` for tic-tac-toe, `-- --thread js` and
+`-- --load` to compare threads). Metro must be
+running. It prints each touch as an adb command. It cannot see the ball, so it
+usually loses.
+Add `-- --install` to install the APK first, or `-- --serial <serial>` for one phone.
 
 ## Running the simulation
 
@@ -209,6 +254,49 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `framework/sim/__tests__/replay.determinism.test.ts` | The replay harness itself. Two independent sims are stepped in alternation, and their hashes must match on every tick. A deliberately broken game proves the harness catches a divergence. |
 | `games/tictactoe/__tests__/replay.determinism.test.ts` | Recorded tic-tac-toe input logs (`fixtures/*.json`) with pinned final hashes, plus 200 random matches (5,000 in `:full`). |
 | `ui/__tests__/match.determinism.test.ts` | A full tic-tac-toe match between two `MatchController`s over `FakeTransport`, each driven by its own 60 Hz `TickLoop`. It runs once per latency profile and goes through 3 rounds with rematches. After every move both phones' state hashes must match, and replaying the host's commit log must reproduce the same final hash. |
+| `games/pong/__tests__/replay.determinism.test.ts` | Bot-vs-bot Pong rounds with a pinned hash over every tick, and two rollback engines fed late and in bursts. |
+| `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
+| `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |
+
+The 10,000-tick acceptance match (150 ms, 2 % loss, reorder) and an 18-minute
+match across the 16-bit tick wrap are in
+`framework/__tests__/rollback.acceptance.test.ts`, which runs in `npm test`.
+
+### Realtime matches: rollback and input delay
+
+`RealtimeController` (`framework/match/realtimeController.ts`) runs games whose
+state changes every tick. Both modes use one engine
+(`framework/sim/rollback.ts`):
+
+| Mode | Your input acts | The other player's newest inputs |
+|---|---|---|
+| `rollback` | immediately | guessed, then corrected; at most 8 ticks deep |
+| `delay` | 3 ticks (50 ms) later | waited for |
+
+If rollback reaches its 8-tick limit, both phones add the 3-tick delay until the
+link has been calm for 5 s. It comes and goes one tick at a time, so the local
+player neither freezes nor leaps. Past the limit the simulation waits, but frames keep
+going out at 60 Hz.
+
+Simulated 10,000-tick matches:
+
+| Profile | `rollback` speed | `delay` speed |
+|---|---|---|
+| `good` | 100 % | 100 % |
+| `typical` | 100 % | 97 % |
+| `bad` + reorder | 99.9 % | 59 % |
+
+`delay` slows down on `bad` because the one-way trip (50–100 ms) is longer than
+the delay.
+
+A realtime game implements `RealtimeGameModule` (`framework/gameModule.ts`): it
+writes each tick into a state the framework allocated up front, so the tick loop
+allocates nothing (`games/__tests__/allocation.test.ts`). It must write every
+field, because that state still holds an older tick.
+
+`realtimePairOf` in `framework/__tests__/realtimeHarness.ts` sets up two phones
+with separate clocks for any realtime game. Draw your own player from `view()` and the other one from
+`remoteView()`, which is 2 ticks behind and hides most corrections.
 
 ### Latency profiles (`transport/fake/profiles.ts`)
 
@@ -269,9 +357,10 @@ rules or the serializer changed: bump the game's `version`.
 ```
 transport/   byte-stream link: Transport interface, FakeTransport (+ native RFCOMM, later)
 protocol/    framing, binary codec, handshake, reliable channel, RTT/clock sync, ProtocolSession
-framework/   GameModule, TickLoop, sim/ (PRNG, hash, replay), match/ (turn loop, lobby FSM, messages)
+framework/   GameModule, fixed point, TickLoop, metrics, sim/ (PRNG, hash, replay, rollback), match/ (lifecycle, turn loop, realtime loop, messages)
 games/       one folder per game, pure reducers; registry.ts lists them
-ui/          App.tsx, DemoScreen.tsx + demo/ (player vs simulated phone), end-of-match messages
+ui/          App.tsx, DemoScreen.tsx + one *Demo.tsx per game + demo/ (player vs simulated phone), hud/, end-of-match messages
+modules/     local Expo modules: btgame-log writes to logcat under the BTGAME tag
 docs/        wire-format.md: every byte on the wire
 ```
 
@@ -281,7 +370,7 @@ enforces this.
 The game code is deterministic: integer math only, no `Math.random`, no wall
 clock, and no iteration whose order can change. The rules, and the reasons
 behind them, are in [`CLAUDE.md`](CLAUDE.md). The wire format, including the
-match messages added in v2, is in
+match messages added in v2 and the realtime inputs added in v3, is in
 [`docs/wire-format.md`](docs/wire-format.md). Any change to the bytes on the
 wire must bump `PROTOCOL_VERSION`.
 
@@ -298,4 +387,5 @@ npx expo run:android            # build + install the dev build on a USB-connect
 npm start                       # Metro for the dev build: scan the QR code with it
 npm run bench                   # parse BTGAME_METRIC lines from attached devices via adb
 npm run bench -- --file log.txt # same, from a saved logcat dump
+npm run tap                     # play one round on every attached device
 ```

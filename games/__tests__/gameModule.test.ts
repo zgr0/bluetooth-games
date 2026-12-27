@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import { PLAYER_COUNT, type AnyGameModule } from '../../framework/gameModule';
+import { PLAYER_COUNT, type GameModule, type RealtimeGameModule } from '../../framework/gameModule';
 import { fnv1a32 } from '../../framework/sim/hash';
 import { xorshift32 } from '../../framework/sim/xorshift32';
 import { GAMES, gameById } from '../registry';
 
-/** Conformance suite: every registered game must honour the GameModule contract. */
+/** Conformance suite: every registered game must honour the contract of its kind. */
+
+type TurnGame = GameModule<any, any, any>;
+type RealtimeGame = RealtimeGameModule<any, any>;
+const TURN_GAMES = GAMES.filter((g): g is TurnGame => !g.realtime);
+const REALTIME_GAMES = GAMES.filter((g): g is RealtimeGame => g.realtime === true);
 
 /** The registry erases each game's state type. */
-type AnyState = ReturnType<AnyGameModule['init']>;
+type AnyState = ReturnType<TurnGame['init']>;
 
 function deepFreeze<T>(v: T): T {
   if (v && typeof v === 'object' && !Object.isFrozen(v)) {
@@ -19,7 +24,7 @@ function deepFreeze<T>(v: T): T {
 }
 
 /** Drive a module with pseudo-random inputs, freezing everything it is handed. */
-function playRandom(m: AnyGameModule, seed: number, ticks: number, each: (prev: AnyState, next: AnyState) => void) {
+function playRandom(m: TurnGame, seed: number, ticks: number, each: (prev: AnyState, next: AnyState) => void) {
   let s = deepFreeze(m.init(seed));
   let r = seed;
   for (let t = 0; t < ticks && !m.isTerminal(s); t++) {
@@ -37,14 +42,11 @@ function playRandom(m: AnyGameModule, seed: number, ticks: number, each: (prev: 
   return s;
 }
 
-describe('games', () => {
-  it('each game exports a GameModule with a pure step() reducer', () => {
-    expect(GAMES.length).toBeGreaterThan(0);
-    for (const m of GAMES) {
-      // Frozen states: any mutation inside step() throws in strict mode.
-      playRandom(m, 12345, 200, () => {});
-      expect(typeof m.render.view).toBe('function');
-    }
+describe('all games', () => {
+  it('both kinds are covered below', () => {
+    expect(TURN_GAMES.length).toBeGreaterThan(0);
+    expect(REALTIME_GAMES.length).toBeGreaterThan(0);
+    expect(TURN_GAMES.length + REALTIME_GAMES.length).toBe(GAMES.length);
   });
 
   it('ids and versions are unique u8s, and the registry is sorted by id', () => {
@@ -58,14 +60,24 @@ describe('games', () => {
     }
     expect(gameById(0)).toBeUndefined();
   });
+});
 
-  it.each(GAMES.map((g) => [g.name, g] as const))('%s: init is a pure function of the seed', (_, m) => {
+describe('turn-based games', () => {
+  it('step() is a pure reducer', () => {
+    for (const m of TURN_GAMES) {
+      // Frozen states: any mutation inside step() throws in strict mode.
+      playRandom(m, 12345, 200, () => {});
+      expect(typeof m.render.view).toBe('function');
+    }
+  });
+
+  it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: init is a pure function of the seed', (_, m) => {
     const buf = new Uint8Array(m.maxStateBytes);
     const h = (s: AnyState) => fnv1a32(buf, m.serialize(s, buf));
     for (let seed = 1; seed < 50; seed++) expect(h(m.init(seed))).toBe(h(m.init(seed)));
   });
 
-  it.each(GAMES.map((g) => [g.name, g] as const))('%s: no input returns the identical state object', (_, m) => {
+  it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: no input returns the identical state object', (_, m) => {
     const zero = new Uint16Array(PLAYER_COUNT);
     for (let seed = 1; seed < 20; seed++) {
       const s = m.init(seed);
@@ -73,7 +85,7 @@ describe('games', () => {
     }
   });
 
-  it.each(GAMES.map((g) => [g.name, g] as const))('%s: serialize fits maxStateBytes and sees every change', (_, m) => {
+  it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: serialize fits maxStateBytes and sees every change', (_, m) => {
     const buf = new Uint8Array(m.maxStateBytes + 64);
     for (let seed = 1; seed < 100; seed++) {
       playRandom(m, seed, 200, (prev, next) => {
@@ -87,7 +99,7 @@ describe('games', () => {
     }
   });
 
-  it.each(GAMES.map((g) => [g.name, g] as const))('%s: terminal states ignore all input', (_, m) => {
+  it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: terminal states ignore all input', (_, m) => {
     let terminals = 0;
     for (let seed = 1; seed < 100; seed++) {
       const s = playRandom(m, seed, 10_000, () => {});
@@ -98,6 +110,69 @@ describe('games', () => {
         const inputs = Uint16Array.of(a, 15 - a);
         expect(m.step(s, inputs, 1)).toBe(s);
       }
+    }
+    expect(terminals).toBeGreaterThan(0);
+  });
+});
+
+describe.each(REALTIME_GAMES.map((g) => [g.name, g] as const))('realtime game: %s', (_, m) => {
+  const bytes = (s: any) => {
+    const buf = new Uint8Array(m.maxStateBytes + 64);
+    const n = m.serialize(s, buf);
+    expect(n).toBeLessThanOrEqual(m.maxStateBytes);
+    return Array.from(buf.subarray(0, n));
+  };
+  /** A state full of some other match's leftovers, like the ones rollback hands to step(). */
+  const used = () => {
+    const s = m.createState();
+    const next = m.createState();
+    m.init(0xdead, s);
+    m.step(s, Uint16Array.of(0xffff, 1), 0, next);
+    return next;
+  };
+  const randomInputs = (r: number) => Uint16Array.of(r & 0xffff, r >>> 16);
+
+  it('init writes the whole state, as a function of the seed alone', () => {
+    const seen = new Set<string>();
+    for (let seed = 1; seed < 50; seed++) {
+      const fresh = m.createState();
+      const dirty = used();
+      m.init(seed, fresh);
+      m.init(seed, dirty);
+      expect(bytes(dirty)).toEqual(bytes(fresh));
+      seen.add(bytes(fresh).join());
+    }
+    expect(seen.size).toBeGreaterThan(40);
+  });
+
+  it('step writes the whole state, whatever `out` held, and leaves its arguments alone; terminal states freeze', () => {
+    let terminals = 0;
+    for (let seed = 1; seed < 20; seed++) {
+      let s = m.createState();
+      m.init(seed, s);
+      let r = seed;
+      let after = 0;
+      for (let t = 0; t < 30_000 && after < 20; t++) {
+        // Held for a while, like real players: noise alone would never win.
+        if (t % 16 === 0) r = xorshift32(r);
+        const inputs = randomInputs(r);
+        const before = bytes(s);
+        const fresh = m.createState();
+        const dirty = used();
+        m.step(s, inputs, t, fresh);
+        m.step(s, inputs, t, dirty);
+        // Plain checks first: a million expect() calls would take minutes.
+        if (bytes(dirty).join() !== bytes(fresh).join()) expect(bytes(dirty), `seed ${seed} tick ${t}`).toEqual(bytes(fresh));
+        if (bytes(s).join() !== before.join()) expect(bytes(s), `seed ${seed} tick ${t}`).toEqual(before);
+        expect(Array.from(inputs)).toEqual(Array.from(randomInputs(r)));
+        if (m.isTerminal(s)) {
+          after++;
+          expect(bytes(fresh)).toEqual(before);
+          expect(m.result(s)).not.toBeNull();
+        }
+        s = fresh;
+      }
+      if (after > 0) terminals++;
     }
     expect(terminals).toBeGreaterThan(0);
   });

@@ -1,6 +1,6 @@
 # Wire format
 
-Protocol version: **2**
+Protocol version: **3**
 
 Any change to what the encoder writes must bump `PROTOCOL_VERSION`
 (`protocol/constants.ts`) and update this file in the same commit
@@ -55,7 +55,7 @@ marker, so the receiver drops the connection (`protocol_error`).
 | 0x12 | PONG      | t0 u32 (echo) · t1 u32 · t2 u32                                    | 12        | 18         | both    |
 | 0x13 | ACK       | ackId u16 · ackBits u16                                            | 4         | 10         | both    |
 | 0x20 | RELIABLE  | msgId u16 · data (0..91)                                           | 2..93     | 8..99      | both    |
-| 0x30 | GAME      | opaque (0..93) — layout owned by framework/                        | 0..93     | 6..99      | both    |
+| 0x30 | GAME      | opaque (0..93) — layout owned by framework/ (Realtime inputs below)| 0..93     | 6..99      | both    |
 
 Fixed-size types must have exactly their body size; anything else is
 `bad_body`. Unknown types are `unknown_type`. The decoder never throws.
@@ -90,8 +90,8 @@ frame per pump, so messages below are always separate frames.
 
 ```
 A (intent host)                         B (intent guest)
-  HELLO(v2, host, nonceA)  ───────►
-                           ◄───────  HELLO(v2, guest, nonceB)
+  HELLO(v3, host, nonceA)  ───────►
+                           ◄───────  HELLO(v3, guest, nonceB)
   [roles settled: A host]                [roles settled: B guest]
   WELCOME(seed)            ───────►
                            ◄───────  READY(seed)          B established
@@ -134,7 +134,7 @@ handshake (REJECT > READY > HELLO echo > HELLO/WELCOME) > PONG > ACK
 
 A pump spent on PING/PONG/ACK/RELIABLE displaces that tick's GAME payload.
 Steady state that is 4 PING + 4 PONG per second per side (~13 % of pumps);
-game inputs should carry redundancy (e.g. the last few ticks) to cover it.
+which is why every realtime payload repeats all unacknowledged inputs.
 During the guest's ~0.5 s sync burst right after connecting, the guest sends
 PINGs and the host PONGs on every pump, so neither sends GAME — the burst
 belongs in the lobby, not mid-match.
@@ -217,7 +217,7 @@ opaque bytes. Byte 0 is the message type; big-endian as everywhere else.
 
 | id   | type        | body after the type byte                                  | total | sent by |
 |------|-------------|-----------------------------------------------------------|-------|---------|
-| 0x01 | MATCH_START | gameId u8 · gameVersion u8 · round u8 · seed u32          | 8     | host    |
+| 0x01 | MATCH_START | gameId u8 · gameVersion u8 · round u8 · seed u32 · startAt u32 | 12 | host    |
 | 0x02 | MOVE_REQ    | round u8 · input u16                                      | 4     | guest   |
 | 0x03 | COMMIT      | round u8 · tick u32 · player u8 · input u16 · hashAfter u32 | 13  | host    |
 | 0x04 | MOVE_NACK   | round u8                                                  | 2     | host    |
@@ -230,7 +230,7 @@ is out of range: COMMIT `player` > 1, BYE `reason` > 2, MATCH_START `seed` = 0
 (xorshift32 is stuck at 0). So is a message sent by the wrong role (e.g. a
 COMMIT reaching the host) or a MATCH_START for a round out of sequence.
 
-- **Host is authoritative.** Only the host runs `step()` on a move first. It
+- **Host is authoritative** (turn-based games). Only the host runs `step()` on a move first. It
   sends COMMIT for every accepted move — its own and the guest's — and
   MOVE_NACK for a guest move its `step()` ignored.
 - `round` (u8, wraps) tags every in-match message; anything for another round
@@ -240,6 +240,10 @@ COMMIT reaching the host) or a MATCH_START for a round out of sequence.
   disagrees (BYE desync).
 - `gameId`/`gameVersion` must equal the guest's module, else BYE
   game_mismatch. A rules change bumps `gameVersion`, not the protocol version.
+- `startAt` is the host's clock (u32 ms, wraps) at tick 0 of a realtime round;
+  see Realtime inputs. Turn-based games send 0 and ignore it.
+- MOVE_REQ, COMMIT and MOVE_NACK belong to turn-based games only. In a
+  realtime round they are a `bad_message`.
 - `tick` is the host's round tick of the commit; `input` the GameModule
   input code (0 = none); `player` 0 = host, 1 = guest. Commit ticks strictly
   increase within a round (two moves landing in one tick go out on
@@ -249,12 +253,61 @@ COMMIT reaching the host) or a MATCH_START for a round out of sequence.
   the commit. The guest applies the same input at the same tick and compares;
   a mismatch (or the guest's `step()` ignoring the input) is a desync: BYE
   desync and end. Divergence is detected at the first move, not seen later.
-- **Rematch**: either side sends REMATCH_REQ after a terminal state; when the
-  host has both, it sends MATCH_START with `round + 1`.
+- **Rematch**: either side sends REMATCH_REQ after a terminal state. In a realtime
+  round it can arrive before the receiver has finished that same round, and must
+  then be remembered. When the host has both, it sends MATCH_START with `round + 1`.
 - **BYE** is a graceful leave. The sender hangs up once the BYE is ACKed (or
   after 30 ticks); the receiver keeps pumping a few ticks so the ACK goes out,
   then hangs up. A peer that just vanishes is reported as a session failure
   instead.
+
+## Realtime inputs (GAME payload)
+
+Realtime games do not use MOVE_REQ/COMMIT. Both phones simulate every tick
+from the same two input streams, guess the peer's newest inputs, and roll back
+when a guess was wrong (`framework/sim/rollback.ts`). Each phone sends one GAME
+payload per tick, encoded by `framework/match/inputPacket.ts` and pinned by
+`framework/__tests__/inputPacket.test.ts`:
+
+```
+offset  size  field
+0       1     round      u8, as in MATCH_START; other rounds are ignored
+1       1     flags      bit 0: wantsDelay · bit 1: hash fields valid
+2       2     simTick    next tick the sender will simulate
+4       1     advantage  i8, ticks the sender is ahead of us (clamped)
+5       2     need       first of OUR ticks the sender lacks (cumulative ack)
+7       2     first      tick of inputs[0]
+9       1     count      0..38
+10      2     hashTick   ticks simulated when `hash` was taken
+12      4     hash       FNV-1a 32 over GameModule.serialize()
+16      2n    inputs     u16 each, ticks first .. first+count−1
+```
+
+Ticks here count from the round's tick 0, not the pump tick in the frame
+header; they are u16 and wrap (`unwrapTick`).
+
+- **Redundancy.** Every payload carries all inputs the peer has not
+  acknowledged. GAME frames are lost, displaced by PING/PONG and dropped when
+  out of order, and none of that matters: the next one repeats everything. At
+  most 2 × (8 + 3 + 1) = 24 inputs can be outstanding, so frames stay ≤ 70 bytes.
+- An input, once sent, never changes.
+- **Start.** The host picks `startAt` about 1 s ahead. The guest converts it with
+  `ClockSync.tickAt`, so both begin tick 0 together instead of one latency apart.
+- **Alignment.** `advantage` = sender's simTick − newest simTick it has seen from
+  us. Latency adds to both sides' numbers equally, so half their difference is
+  the real lead; the side ahead skips a simulated tick now and then. It never
+  skips a frame.
+- **wantsDelay.** Delaying my input shortens the *peer's* guesses, so a phone that
+  hits its prediction limit has to ask. While either phone asks, both schedule
+  local input 3 ticks ahead.
+- **Desync check.** `hash` covers the state after `hashTick` ticks, all of them
+  final: every 30 ticks, and at the end of the round. A disagreement ends the
+  match with BYE desync.
+- After the round ends, both phones keep sending these payloads until the next
+  round begins: the peer may still need our last inputs to finish the same round.
+- `bad_message`: a wrong length, an unknown flag, `count` > 38, inputs that skip a
+  tick or lie 32 or more ticks ahead of the receiver, or a `need` beyond what the
+  receiver has sent.
 
 ## Failures a session reports
 
@@ -278,3 +331,4 @@ the bytes on the wire, so none required a version bump.
 | 0       | pre-release placeholder, nothing defined |
 | 1       | first wire format: framing, 10 packet types, handshake, reliable channel, PING/PONG clock sync |
 | 2       | framework match messages inside RELIABLE (MATCH_START, MOVE_REQ, COMMIT, MOVE_NACK, REMATCH_REQ, BYE); frames unchanged. v1 builds would connect and never answer MATCH_START, so they are refused at the handshake |
+| 3       | realtime games: MATCH_START gains `startAt` (8 → 12 bytes), GAME payload layout defined (inputs, acks, hashes); frames unchanged |

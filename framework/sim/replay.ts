@@ -1,5 +1,8 @@
-import { PLAYER_COUNT, type GameModule, type PlayerIndex } from '../gameModule';
+import { PLAYER_COUNT, type GameModule, type PlayerIndex, type RealtimeGameModule } from '../gameModule';
 import { hashState } from './hash';
+
+/** Either kind of game replays. */
+type Replayable<S> = GameModule<S, unknown, unknown> | RealtimeGameModule<S, unknown>;
 
 /** One player's input at one tick. */
 export type InputEvent = { readonly tick: number; readonly player: PlayerIndex; readonly input: number };
@@ -32,19 +35,27 @@ export function isValidLog(log: InputLog): boolean {
  */
 export class ReplayInstance<S> {
   private state: S;
+  /** Realtime games only: the state the next tick is written into. */
+  private spare: S | null = null;
   private readonly inputs = new Uint16Array(PLAYER_COUNT);
   private readonly scratch: Uint8Array;
   private cursor = 0;
   private nextTick = 0;
 
   constructor(
-    private readonly module: GameModule<S, unknown, unknown>,
+    private readonly module: Replayable<S>,
     seed: number,
     private readonly log: InputLog
   ) {
     if (!isValidLog(log)) throw new RangeError('input log must be sorted by (tick, player) with one event per player per tick');
     this.scratch = new Uint8Array(module.maxStateBytes);
-    this.state = module.init(seed);
+    if (module.realtime) {
+      this.state = module.createState();
+      this.spare = module.createState();
+      module.init(seed, this.state);
+    } else {
+      this.state = module.init(seed);
+    }
   }
 
   /** The tick the next `advance()` will simulate. */
@@ -52,6 +63,7 @@ export class ReplayInstance<S> {
     return this.nextTick;
   }
 
+  /** For a realtime game, valid until the next `advance()`. */
   current(): Readonly<S> {
     return this.state;
   }
@@ -70,7 +82,14 @@ export class ReplayInstance<S> {
       this.inputs[e.player] = e.input;
       this.cursor++;
     }
-    this.state = this.module.step(this.state, this.inputs, t);
+    if (this.module.realtime) {
+      const next = this.spare!;
+      this.module.step(this.state, this.inputs, t, next);
+      this.spare = this.state;
+      this.state = next;
+    } else {
+      this.state = this.module.step(this.state, this.inputs, t);
+    }
     this.nextTick = t + 1;
     return this.hash();
   }
@@ -78,7 +97,7 @@ export class ReplayInstance<S> {
 
 /** Replay `ticks` ticks; `onTick(tick, hash)` after each. Returns the final hash. */
 export function replay<S>(
-  module: GameModule<S, unknown, unknown>,
+  module: Replayable<S>,
   seed: number,
   log: InputLog,
   ticks: number,
@@ -110,11 +129,11 @@ export type ReplayComparison = {
  * divergence. `moduleB` defaults to `moduleA`.
  */
 export function compareReplays<S>(
-  moduleA: GameModule<S, unknown, unknown>,
+  moduleA: Replayable<S>,
   seed: number,
   log: InputLog,
   ticks: number,
-  moduleB: GameModule<S, unknown, unknown> = moduleA
+  moduleB: Replayable<S> = moduleA
 ): ReplayComparison {
   const a = new ReplayInstance(moduleA, seed, log);
   const b = new ReplayInstance(moduleB, seed, log);

@@ -1,3 +1,5 @@
+import { getU16, getU32, putU16, putU32 } from './bytes';
+
 /**
  * The framework's match messages, carried as RELIABLE payloads. Binary,
  * big-endian, byte 0 = type. Layouts are part of the wire contract
@@ -21,7 +23,7 @@ export type MsgTypeId = (typeof MsgType)[keyof typeof MsgType];
 
 /** Exact total size (type byte included) per type. Anything else is malformed. */
 export const MSG_SIZE: Readonly<Record<MsgTypeId, number>> = Object.freeze({
-  [MsgType.MATCH_START]: 8,
+  [MsgType.MATCH_START]: 12,
   [MsgType.MOVE_REQ]: 4,
   [MsgType.COMMIT]: 13,
   [MsgType.MOVE_NACK]: 2,
@@ -41,6 +43,8 @@ export type DecodedMsg = {
   gameVersion: number;
   round: number;
   seed: number;
+  /** Realtime games: host clock (u32 ms) at tick 0. Turn-based games send 0 and ignore it. */
+  startAt: number;
   tick: number;
   player: 0 | 1;
   input: number;
@@ -57,6 +61,7 @@ export class MessageCodec {
     gameVersion: 0,
     round: 0,
     seed: 0,
+    startAt: 0,
     tick: 0,
     player: 0,
     input: 0,
@@ -68,14 +73,15 @@ export class MessageCodec {
     for (let n = 0; n <= MAX_MSG; n++) this.views.push(this.buf.subarray(0, n));
   }
 
-  matchStart(gameId: number, gameVersion: number, round: number, seed: number): Uint8Array {
+  matchStart(gameId: number, gameVersion: number, round: number, seed: number, startAt: number): Uint8Array {
     const b = this.buf;
     b[0] = MsgType.MATCH_START;
     b[1] = gameId;
     b[2] = gameVersion;
     b[3] = round;
     putU32(b, 4, seed);
-    return this.views[8]!;
+    putU32(b, 8, startAt);
+    return this.views[12]!;
   }
 
   moveReq(round: number, input: number): Uint8Array {
@@ -133,6 +139,7 @@ export class MessageCodec {
         m.gameVersion = bytes[o + 2]!;
         m.round = bytes[o + 3]!;
         m.seed = getU32(bytes, o + 4);
+        m.startAt = getU32(bytes, o + 8);
         return m.seed !== 0;
       case MsgType.MOVE_REQ:
         m.round = bytes[o + 1]!;
@@ -161,24 +168,4 @@ export class MessageCodec {
       }
     }
   }
-}
-
-function putU16(b: Uint8Array, o: number, v: number): void {
-  b[o] = (v >>> 8) & 0xff;
-  b[o + 1] = v & 0xff;
-}
-
-function putU32(b: Uint8Array, o: number, v: number): void {
-  b[o] = v >>> 24;
-  b[o + 1] = (v >>> 16) & 0xff;
-  b[o + 2] = (v >>> 8) & 0xff;
-  b[o + 3] = v & 0xff;
-}
-
-function getU16(b: Uint8Array, o: number): number {
-  return (b[o]! << 8) | b[o + 1]!;
-}
-
-function getU32(b: Uint8Array, o: number): number {
-  return ((b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!) >>> 0;
 }

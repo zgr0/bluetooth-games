@@ -6,8 +6,11 @@
  * of the wire contract. The codec is unchanged, but a v1 build would connect
  * and then never answer MATCH_START — a half-connect — so it must be refused
  * at the handshake instead.
+ *
+ * v3: realtime games. MATCH_START carries the shared start time, and GAME
+ * payloads have a defined layout (framework/match/inputPacket.ts).
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** 'B','T' — lets a HELLO from a non-peer be told apart from a version mismatch. */
 export const MAGIC_0 = 0x42;
