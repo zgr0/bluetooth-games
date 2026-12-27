@@ -10,6 +10,7 @@ import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { PeerConnector } from '../../transport/Nearby';
 import type { AnyGameModule, GameModule, PlayerIndex } from '../gameModule';
 import { Room } from '../room/room';
+import type { BestOf } from '../room/series';
 import { TickLoop, type TickTimer } from '../tickLoop';
 
 export const CODE = 'K7QM';
@@ -44,7 +45,8 @@ export type RoomPairOpts = {
   games?: readonly AnyGameModule[];
   guestCode?: string;
   guestGames?: readonly AnyGameModule[];
-  /** Tamper with what the guest's phone puts on the air. */
+  /** Watch or tamper with what a phone does on the air. */
+  hostConnector?: (c: PeerConnector) => PeerConnector;
   guestConnector?: (c: PeerConnector) => PeerConnector;
 };
 
@@ -72,10 +74,12 @@ export function roomPair(o: RoomPairOpts = {}) {
     return () => rng.nextU32();
   };
 
+  const hostPhone = world.phone('Pixel', HOST_ADDRESS);
+  const listening = hostPhone.listen();
   const host = start(
     new Room({
       role: 'host', code: CODE, clientId: 1, nickname: 'Ayşe', powerSave: false,
-      connector: world.phone('Pixel', HOST_ADDRESS).listen(), clock: sched, entropy: entropy(10), games,
+      connector: o.hostConnector?.(listening) ?? listening, clock: sched, entropy: entropy(10), games,
     }),
     sched
   );
@@ -91,9 +95,9 @@ export function roomPair(o: RoomPairOpts = {}) {
       guestTimer
     );
   };
-  /** A phone with a session but no Room: it says only what the test sends. A guest dials the host; a host listens at `00:0n`. */
+  /** A phone with a session but no Room: it says only what the test sends. A guest dials the host; a host listens at `00:0n`, number 1 in the place of our host. */
   const bare = (n: number, role: 'host' | 'guest'): ProtocolSession => {
-    const phone = world.phone(`Bare ${n}`, `00:0${n}`);
+    const phone = n === 1 ? hostPhone : world.phone(`Bare ${n}`, `00:0${n}`);
     const transport = (role === 'host' ? phone.listen() : phone.dial(HOST_ADDRESS)).open();
     const roleIntent = role === 'host' ? RoleIntent.HOST : RoleIntent.GUEST;
     const session = new ProtocolSession({ transport, clock: sched, roleIntent, entropy: entropy(10 + n) });
@@ -139,7 +143,28 @@ export function roomPair(o: RoomPairOpts = {}) {
   };
 
   return {
-    sched, world, host, guest, rooms, join, bare, run, runUntil, stages, reach, phases, reachPhase, startMatch, playRound, stop,
+    sched, world, hostPhone, host, guest, rooms, join, bare, run, runUntil, stages, reach, phases, reachPhase, startMatch, playRound, stop,
     link: world.link(HOST_ADDRESS, '00:02'),
   };
 }
+
+export const inLobby = (o?: RoomPairOpts) => {
+  const p = roomPair(o);
+  p.reach('lobby');
+  return p;
+};
+
+export const inMatch = (o?: RoomPairOpts, bestOf: BestOf = 3) => {
+  const p = inLobby(o);
+  expect(p.host.pickGame(p.host.view().pick.gameId, bestOf)).toBe(true);
+  p.startMatch();
+  return p;
+};
+
+/** Best of 1, won by the host. */
+export const seriesOver = (o?: RoomPairOpts) => {
+  const p = inMatch(o, 1);
+  p.playRound(0);
+  p.reach('series_over');
+  return p;
+};

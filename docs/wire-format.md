@@ -297,7 +297,8 @@ Until the host has accepted a hello, the caller may be any phone in range. An
 invalid message or a ROOM_BYE from it does not end the host's room: the host
 drops the connection without an answer and listens again. It does the same if no
 valid ROOM_HELLO has come 300 ticks (5 s) after the session was established. A
-guest whose hello is not answered within that time hangs up and ends its room.
+guest whose hello is not answered within that time hangs up and ends its room, or
+dials again if it was in the lobby before (see Reconnecting).
 
 - **Hello.** The guest sends ROOM_HELLO once the session is established. The
   host checks it and answers with its own ROOM_HELLO, or with ROOM_REFUSE.
@@ -311,7 +312,11 @@ guest whose hello is not answered within that time hangs up and ends its room.
 - **Game mismatch.** ROOM_REFUSE(game_mismatch) is the guest's answer to a
   MATCH_OPEN it cannot play.
 - **Decided series.** A MATCH_OPEN whose wins already decide the series means
-  "show the result": no match is opened and no MATCH_READY is sent.
+  "show the result": no match is opened and no MATCH_READY is sent. Its matchNo
+  is the one SERIES_REMATCH names afterwards. As there is no match to leave, a
+  phone that goes back to the lobby sends a match BYE(leave) all the same, and
+  the other one follows it there. A host that has already announced the rematch
+  ignores that BYE, because the guest will find MATCH_OPEN and answer it.
 - **Nickname.** At most 24 bytes of UTF-8. The sender cleans it in this order:
   remove control characters (below U+0020, and U+007F); remove leading and
   trailing whitespace, meaning everything JavaScript's `trim()` removes (Unicode
@@ -320,6 +325,28 @@ guest whose hello is not answered within that time hangs up and ends its room.
   joiner) left at the end. The receiver does not refuse a nickname: it drops a
   leading byte order mark, reads invalid UTF-8 as U+FFFD, and cleans the result
   the same way.
+
+### Reconnecting
+
+When the link drops after the lobby was reached, the guest dials again and the
+host listens again. Every reconnect is a new session with a new handshake and a
+new seed, and nothing from the old session is sent again. The guest says hello
+as before. The host answers
+
+- ROOM_REFUSE(wrong_code) to another code,
+- ROOM_REFUSE(busy) to the right code with a clientId that is not its friend's,
+- its own ROOM_HELLO to its friend, followed by exactly one message that says
+  where both phones are:
+  - GAME_PICK: in the lobby. A guest that still shows a match or a result goes to
+    the lobby too.
+  - MATCH_OPEN with the next matchNo: in a match, with the host's score. The
+    interrupted round starts over in a new match. A match that was announced but
+    not answered is announced again like this. If the wins decide the series, both
+    show the result (see Decided series).
+
+The host's word counts even if the guest saw something else last. SERIES_REMATCH
+messages from before the reconnect are void. Whatever else a caller does before
+its hello is accepted, a version mismatch included, only costs it the connection.
 
 ## Realtime inputs (GAME payload)
 

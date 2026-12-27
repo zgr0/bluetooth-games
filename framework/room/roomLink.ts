@@ -3,6 +3,12 @@ import { ProtocolSession, type SessionFailure } from '../../protocol/session';
 import type { PeerConnector } from '../../transport/Nearby';
 import type { Clock, Transport } from '../../transport/Transport';
 import { BYE_ACK_TIMEOUT_TICKS, PEER_BYE_LINGER_TICKS } from '../match/matchLifecycle';
+import { linkStage, RECONNECTING_MS } from './linkStage';
+
+/** From the start of one dial to the start of the next, while the friend is missing. */
+export const REDIAL_MS = 1000;
+/** The same once the player has been told that it did not work: spares the battery. */
+export const SLOW_REDIAL_MS = 5000;
 
 /** For a session we close because the friend has stopped confirming messages, or never said hello. */
 const UNRESPONSIVE: SessionFailure = { kind: 'peer_unresponsive' };
@@ -20,11 +26,15 @@ export type RoomLinkEvents = {
 };
 
 /**
- * The Room's sessions, one after the other: opening them, hanging up, and
- * letting go of them. What any of it means for the players is the Room's
- * business.
+ * The Room's sessions, one after the other: when to open the next one, hanging
+ * up, letting go, and how long the friend has not been heard. What any of it
+ * means for the players is the Room's business.
  *
- * Every tick: `update()`, then `tidy()`. The owner pumps `session()`.
+ * Any phone may be at the other end of a new session. It counts as the friend
+ * from `accept()` on, and only then does the time since contact start again.
+ *
+ * Every tick: `update()`, `tidy()`, and `openWhenDue()` for as long as the
+ * friend is wanted. The owner pumps `session()`.
  */
 export class RoomLink {
   private session_: ProtocolSession | null = null;
@@ -36,13 +46,21 @@ export class RoomLink {
   private hangupFrom = -1;
   private hangupMin = 0;
   private hangupMax = 0;
+  /** The friend is at the other end of the session. */
+  private accepted = false;
+  /** When the friend was last heard, once its session is gone. -1: there was no friend yet. */
+  private contactAt = -1;
+  private openedAt = 0;
+  /** The next session has to wait for its turn. If not, it opens as soon as this one is gone. */
+  private paced = false;
+  private disposed = false;
 
   constructor(
     private readonly cfg: RoomLinkConfig,
     private readonly events: RoomLinkEvents
   ) {}
 
-  /** Null when there is nothing left to tick for. */
+  /** Null between two dials, and when everything is over. */
   session(): ProtocolSession | null {
     return this.session_;
   }
@@ -52,7 +70,45 @@ export class RoomLink {
     return this.hangupFrom >= 0;
   }
 
-  open(): void {
+  /** The friend is there and can be talked to. */
+  up(): boolean {
+    return this.accepted;
+  }
+
+  /** Whoever is at the other end has proved to be the friend. */
+  accept(): void {
+    this.accepted = true;
+    this.paced = false; // when this session dies, the next one opens at once
+  }
+
+  /** Ms since the friend was last heard, across sessions. */
+  silentMs(): number {
+    if (this.accepted || this.contactAt < 0) return this.session_?.silentMs() ?? 0;
+    return this.cfg.clock.now() - this.contactAt;
+  }
+
+  /**
+   * The guest dials, at most once per REDIAL_MS. The host listens again as soon
+   * as a caller is gone, but waits as well if listening itself does not work.
+   */
+  openWhenDue(): void {
+    if (this.disposed || this.session_ !== null) return;
+    const slow = this.cfg.role === 'guest' && linkStage(this.silentMs()) === 'gave_up';
+    if (this.paced && this.cfg.clock.now() - this.openedAt < (slow ? SLOW_REDIAL_MS : REDIAL_MS)) return;
+    this.open();
+  }
+
+  /** The player asks for another try: the friend counts as missing for RECONNECTING_MS again, and nobody waits. */
+  retry(): void {
+    if (this.accepted || this.contactAt < 0) return;
+    this.contactAt = Math.max(this.contactAt, this.cfg.clock.now() - RECONNECTING_MS);
+    const st = this.session_?.state();
+    if (st === 'handshaking' || st === 'established') return; // a dial, or a caller, that may still work out
+    this.paced = false;
+    this.openWhenDue();
+  }
+
+  private open(): void {
     const transport = this.cfg.connector.open();
     const s = new ProtocolSession({
       transport,
@@ -64,19 +120,31 @@ export class RoomLink {
     this.session_ = s;
     this.lost = null;
     this.hangupFrom = -1;
+    this.openedAt = this.cfg.clock.now();
+    this.paced = this.cfg.role === 'guest';
     // Before any MatchPort exists, so the Room never misses an event because a
     // port was disposed in the middle of it. For the same reason a failure is
     // only noted here: handling it disposes the port.
-    s.onFailed((f) => {
-      this.lost = f;
-    });
+    s.onFailed((f) => this.failed(f));
     s.onEstablished(() => this.events.established());
     s.onReliable((b, off, len) => this.events.reliable(b, off, len));
     s.start();
     if (!transport.connect().ok) {
-      this.lost = { kind: 'connect_failed' };
+      this.failed({ kind: 'connect_failed' });
       s.close();
     }
+  }
+
+  private failed(f: SessionFailure): void {
+    this.lost = f;
+    if (f.kind === 'connect_failed') this.paced = true;
+    this.loseContact();
+  }
+
+  private loseContact(): void {
+    if (!this.accepted) return;
+    this.accepted = false;
+    this.contactAt = this.cfg.clock.now() - this.session_!.silentMs();
   }
 
   /** Why the session has failed since the last update, if it has. */
@@ -100,6 +168,7 @@ export class RoomLink {
   /** Hang up now, without a word. Returns why the session is over: it may have failed by itself since the last tick. */
   hangUp(): SessionFailure {
     this.session_?.close();
+    this.loseContact();
     return this.lost ?? UNRESPONSIVE;
   }
 
@@ -124,6 +193,8 @@ export class RoomLink {
 
   /** Drop everything now, without a goodbye. */
   dispose(): void {
+    this.disposed = true;
+    this.accepted = false;
     this.session_?.close();
     this.session_ = null;
     this.cfg.connector.dispose();

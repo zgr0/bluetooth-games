@@ -6,32 +6,15 @@ import type { PeerConnector } from '../../transport/Nearby';
 import type { Transport } from '../../transport/Transport';
 import { MessageCodec } from '../match/messages';
 import { HELLO_TIMEOUT_TICKS, INTERMISSION_TICKS, type Room, type RoomView } from '../room/room';
-import { RefuseReason, RoomCodec } from '../room/roomMessages';
+import { RefuseReason, RoomCodec, RoomMsgType } from '../room/roomMessages';
 import { movers } from './movers';
 import { nim } from './nim';
-import { CODE, HOST_ADDRESS, oneMove, roomPair, type RoomPairOpts } from './roomHarness';
+import { CODE, HOST_ADDRESS, inLobby, inMatch, oneMove, roomPair, seriesOver } from './roomHarness';
 
 const PROFILES = ['good', 'typical', 'bad'] as const;
 const lobby = new RoomCodec();
 const match = new MessageCodec();
 
-const inLobby = (o?: RoomPairOpts) => {
-  const p = roomPair(o);
-  p.reach('lobby');
-  return p;
-};
-const inMatch = (o?: RoomPairOpts, bestOf: 1 | 3 | 5 = 3) => {
-  const p = inLobby(o);
-  expect(p.host.pickGame(p.host.view().pick.gameId, bestOf)).toBe(true);
-  p.startMatch();
-  return p;
-};
-const seriesOver = (o?: RoomPairOpts) => {
-  const p = inMatch(o, 1);
-  p.playRound(0);
-  p.reach('series_over');
-  return p;
-};
 const ends = (p: { rooms: readonly Room[] }) => p.rooms.map((r) => r.view().end);
 const notices = (p: { rooms: readonly Room[] }) => p.rooms.map((r) => r.view().notice);
 /** Leaves no room in the reliable window, so the next message is refused. */
@@ -315,14 +298,6 @@ describe('Room: lobby', () => {
     expect(p.guest.view().peer!.powerSave).toBe(true);
   });
 
-  it('a failed session ends the room once the lobby was reached', () => {
-    const p = inLobby();
-    p.link.cut();
-    p.run(100);
-    expect(ends(p)).toEqual([LINK_LOST, LINK_LOST]);
-    expect(p.rooms.map((r) => r.session())).toEqual([null, null]);
-  });
-
   it('link follows the silence', () => {
     const p = inLobby();
     p.link.setOptions({ dropRate: 1 });
@@ -442,8 +417,17 @@ describe('Room: series', () => {
 
   it('match numbers wrap from 255 to 0', () => {
     const p = inLobby();
-    p.host['matchNo'] = 253;
     p.host.pickGame(0xe1, 1);
+    const numbers: number[] = [];
+    p.guest.session()!.onReliable((b, off, len) => {
+      const m = lobby.decode(b, off, len);
+      if (m?.type === RoomMsgType.MATCH_OPEN) numbers.push(m.matchNo);
+    });
+    for (let i = 0; i < 254; i++) {
+      p.startMatch();
+      p.host.backToLobby();
+      p.reach('lobby');
+    }
     p.startMatch();
     for (let i = 0; i < 3; i++) {
       p.playRound(0);
@@ -451,7 +435,7 @@ describe('Room: series', () => {
       for (const r of p.rooms) expect(r.rematchSeries()).toBe(true);
       p.reach('match');
     }
-    expect(p.rooms.map((r) => r['matchNo'])).toEqual([1, 1]);
+    expect(numbers).toEqual([...Array.from({ length: 255 }, (_, i) => i + 1), 0, 1, 2]);
   });
 
   it.each(PROFILES)('%s: a realtime series runs to its end, and again', (options) => {
@@ -491,6 +475,17 @@ describe('Room: back to the lobby', () => {
       p.startMatch(); // until the next match
       expect(notices(p)).toEqual([null, null]);
       p.playRound(0);
+    }
+  });
+
+  it('a pick right behind our goodbye does not look like the friend leaving', () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const p = inMatch({ options: { rttMs: 60, dropRate: 0.3 }, seed });
+      p.guest.backToLobby();
+      expect(p.runUntil(() => p.host.pickGame(0xe1, 5), 5000)).toBe(true);
+      expect(p.runUntil(() => p.guest.view().pick.bestOf === 5, 10_000)).toBe(true);
+      p.reach('lobby');
+      expect(p.guest.view().notice, `seed ${seed}`).toBeNull();
     }
   });
 
@@ -584,36 +579,54 @@ describe('Room: broken matches and messages', () => {
     }
   });
 
+  /** Both phones hung up, came back, and are playing a new match. */
+  const startsOver = (p: ReturnType<typeof inMatch>, old: unknown) => {
+    expect(p.runUntil(() => p.rooms.every((r, i) => r.match() !== (old as unknown[])[i]), 3000)).toBe(true);
+    p.reach('match');
+    p.reachPhase('playing');
+    expect(ends(p)).toEqual([null, null]);
+    expect(notices(p)).toEqual([null, null]);
+  };
+
   it('send_failed in a match: the session closes, so the friend is not left behind', () => {
     const p = inMatch();
+    const old = p.rooms.map((r) => r.match());
     const m = p.host.match()!;
+    const s = p.host.session()!;
     fillWindow(p.host);
     expect(m.kind === 'turns' && m.ctl.submit(1)).toBe(false);
-    p.run(500);
-    expect(ends(p)).toEqual([UNRESPONSIVE, LINK_LOST]);
-    expect(p.rooms.map((r) => r.session())).toEqual([null, null]);
+    p.run(100);
+    expect(s.state()).toBe('closed');
+    startsOver(p, old);
   });
 
-  it('a match BYE the channel refused closes the session', () => {
-    for (const who of [0, 1] as const) {
-      const p = inMatch();
-      fillWindow(p.rooms[who]);
-      p.rooms[who].backToLobby();
-      p.run(500);
-      expect(p.rooms[who].view().end).toEqual(UNRESPONSIVE);
-      expect(p.rooms[1 - who]!.view().end).toEqual(LINK_LOST);
-    }
+  it('a match BYE the channel refused closes the session, and the host says where both go', () => {
+    const p = inMatch();
+    fillWindow(p.host);
+    p.host.backToLobby();
+    p.run(100);
+    expect(p.host.view().stage).toBe('lobby');
+    p.reach('lobby');
+    expect(notices(p)).toEqual([null, { kind: 'peer_left_match' }]);
+
+    const q = inMatch();
+    const old = q.rooms.map((r) => r.match());
+    fillWindow(q.guest);
+    q.guest.backToLobby();
+    startsOver(q, old);
   });
 
   it('a MATCH_READY the channel refused closes the session', () => {
     const p = inLobby();
     // Taps at the same instant, so that the window is still full when MATCH_OPEN lands.
     p.link.setOptions({ rttMs: 200 });
+    const s = p.guest.session()!;
     p.host.startMatch();
     p.run(90);
     fillWindow(p.guest);
-    p.run(1000);
-    expect(ends(p)).toEqual([LINK_LOST, UNRESPONSIVE]);
+    p.run(200);
+    expect(s.state()).toBe('closed');
+    startsOver(p, [null, p.guest.match()]);
   });
 
   const wrongForGuest: [string, () => Uint8Array][] = [
@@ -640,6 +653,18 @@ describe('Room: broken matches and messages', () => {
       expect(p.rooms[1 - who]!.view().end).toEqual({ kind: 'peer_left' });
     }
   );
+
+  it('a second hello in the middle of a match changes nothing', () => {
+    const p = inMatch();
+    const before = p.rooms.map((r) => [r.view(), r.match()]);
+    p.guest.session()!.sendReliable(lobby.hello(CODE, 2, false, 'Again'));
+    p.host.session()!.sendReliable(lobby.hello(CODE, 1, true, 'Again'));
+    p.run(1000);
+    p.rooms.forEach((r, i) => {
+      expect(r.view()).toBe(before[i]![0]);
+      expect(r.match()).toBe(before[i]![1]);
+    });
+  });
 
   it('late but legal messages are ignored', () => {
     const p = inLobby();
@@ -694,15 +719,16 @@ describe('Room: ticks, views and the end', () => {
     expect(seen).toEqual(['hold_on']);
   });
 
-  it('a link that failed since the last tick is reported as that, whatever is tapped', () => {
+  it('a tap on a link that has just failed does nothing', () => {
     const p = seriesOver();
     p.guest.rematchSeries();
     p.run(200);
     p.stop();
     p.host.rematchSeries(); // MATCH_OPEN is out
     p.link.cut();
+    const v = p.host.view();
     p.host.backToLobby();
-    expect(p.host.view().end).toEqual(LINK_LOST);
+    expect(p.host.view()).toBe(v);
   });
 
   it('onChange fires only when the view changed', () => {
@@ -741,6 +767,77 @@ describe('Room: ticks, views and the end', () => {
     p.host.startMatch();
     p.run(500);
     expect(seen).toEqual(['ended']);
+  });
+
+  it('a listener that an earlier one removed is not called any more', () => {
+    const p = inLobby();
+    const seen: string[] = [];
+    p.host.onChange(() => off());
+    const off = p.host.onChange(() => seen.push('removed'));
+    p.host.onChange(() => seen.push('other'));
+    p.host.pickGame(0xe1, 5);
+    expect(seen).toEqual(['other']);
+  });
+
+  it('nobody is called any more once a listener has disposed the room', () => {
+    const p = inLobby();
+    const seen: RoomView[] = [];
+    p.host.onChange(() => p.host.dispose());
+    p.host.onChange((v) => seen.push(v));
+    p.host.pickGame(0xe1, 5);
+    expect(seen).toEqual([]);
+  });
+
+  it('the same function added twice is two listeners', () => {
+    const p = inLobby();
+    let calls = 0;
+    const count = () => calls++;
+    const off = p.host.onChange(count);
+    p.host.onChange(count);
+    off();
+    off();
+    p.host.pickGame(0xe1, 5);
+    expect(calls).toBe(1);
+  });
+
+  it('a listener that throws does not hide the change from the others', () => {
+    const p = inLobby();
+    const seen: number[] = [];
+    const fail = (msg: string) => () => {
+      throw new Error(msg);
+    };
+    p.host.onChange(fail('first'));
+    p.host.onChange((v) => seen.push(v.pick.bestOf));
+    p.host.onChange(fail('second'));
+    p.host.onChange((v) => seen.push(v.pick.bestOf));
+    expect(() => p.host.pickGame(0xe1, 5)).toThrow('first');
+    expect(seen).toEqual([5, 5]);
+    p.run(200);
+    expect(p.guest.view().pick.bestOf).toBe(5);
+  });
+
+  it('a change that is taken back within one tick is no news', () => {
+    let silent = 0;
+    // The first message is lost once, so at some point both arrive together.
+    for (let lossMs = 5; lossMs <= 60; lossMs += 5) {
+      const p = inLobby();
+      p.run(500);
+      const v = p.guest.view();
+      const seen: number[] = [];
+      p.guest.onChange((n) => seen.push(n.pick.bestOf));
+      const s = p.host.session()!;
+      s.sendReliable(lobby.gamePick(0xe1, 5));
+      s.sendReliable(lobby.gamePick(0xe1, 3));
+      p.link.setOptions({ dropRate: 1 });
+      p.run(lossMs);
+      p.link.setOptions({ dropRate: 0 });
+      p.run(1500);
+      expect([[], [5, 3]]).toContainEqual(seen);
+      if (seen.length > 0) continue;
+      silent++;
+      expect(p.guest.view()).toBe(v);
+    }
+    expect(silent).toBeGreaterThan(0);
   });
 
   it('leave with a dead link: ended at once, hung up after 30 ticks', () => {
