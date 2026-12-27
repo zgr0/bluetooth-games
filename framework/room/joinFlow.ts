@@ -61,6 +61,8 @@ const CONNECTING = { kind: 'connecting' } as const;
  * reaches its end. A sweep dials each address at most once, and an address it
  * has dialled does not stop discovery again. So each run either ends the sweep
  * or finds a phone that is new to it, and the search always comes to an end.
+ * This holds only if every discovery and every connect() reports its own end, as
+ * transport/Nearby.ts demands. There is no timeout for either in here.
  */
 export class JoinFlow {
   private shown: JoinState['kind'] | null = null;
@@ -195,6 +197,8 @@ function judge(end: RoomEnd): 'unreached' | 'wrong_phone' | 'final' {
       return 'final';
     case 'session':
       if (end.failure.kind === 'version_mismatch') return 'final'; // only our app gets that far, and the player can fix it
+      // TRY_AGAIN includes protocol_error: a friend whose bytes got garbled once
+      // must not be shut out, and a phone that is not ours costs one more dial.
       return TRY_AGAIN.has(end.failure.kind) ? 'unreached' : 'wrong_phone';
   }
 }

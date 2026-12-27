@@ -19,6 +19,10 @@ export type ClassicDevice = { readonly name: string; readonly address: string };
  *   the player has left.
  * - A silenced transport delivers nothing more, not even the rest of an event
  *   it was in the middle of. It may still be told to disconnect().
+ * - Every connect() of a transport that is not silenced reports how it ended:
+ *   `connected` or `disconnected`. Nothing above has a timeout for it, so a dial
+ *   that hangs would hang the search for a friend, or the way back to one, for
+ *   good. Only a listener may wait without a limit.
  */
 export interface PeerConnector {
   open(): Transport;
@@ -34,7 +38,11 @@ export interface Nearby {
   advertise(ad: RawAd): Result<void, NearbyError>;
   stopAdvertising(): void;
   scan(onAd: (ad: RawAd) => void, onError: (e: NearbyError) => void): Unsubscribe;
-  /** Classic discovery. onDone fires once, when the sweep ends or fails. */
+  /**
+   * Classic discovery. onDone fires once, when the sweep ends or fails, and it
+   * must fire unless the caller has stopped the run: nothing above has a timeout
+   * for it, and a sweep without an end would never report "not found".
+   */
   discover(onDevice: (d: ClassicDevice) => void, onDone: (e?: NearbyError) => void): Unsubscribe;
   /** Host side: connect() on the transport means "wait for a caller", without a time limit. */
   listen(): PeerConnector;
