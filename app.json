@@ -7,7 +7,12 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "plugins": ["./plugins/withShortObjectPaths"],
+    "plugins": [
+      "./plugins/withShortObjectPaths",
+      ["expo-camera", { "recordAudioAndroid": false }],
+      ["expo-audio", { "recordAudioAndroid": false }],
+      "expo-localization"
+    ],
     "android": {
       "package": "com.btgames.app",
       "adaptiveIcon": {
