@@ -360,6 +360,86 @@ describe('FakeNearby links', () => {
     expect(s.sched.pending()).toBe(0);
   });
 
+  it('open() from one listener stops the event for the others', () => {
+    const s = setup();
+    const { listener, h } = join(s);
+    h.onStateChange(() => listener.open());
+    const second = watch(h);
+    s.world.link(A, B).cut();
+    expect(second.states).toEqual([]);
+  });
+
+  it('dispose() inside onReceive or onWritable stops the event for the others', () => {
+    const s = setup();
+    const { listener, dialler, h, g } = join(s);
+    let reached = 0;
+    h.onReceive(() => {
+      reached++;
+      listener.dispose();
+    });
+    g.onWritable(() => {
+      reached++;
+      dialler.dispose();
+    });
+    const atHost = watch(h);
+    const atGuest = watch(g);
+    g.send(new Uint8Array([1]));
+    // Bytes already in flight still reach the host after the guest has gone.
+    s.sched.advanceBy(100);
+    expect(reached).toBe(2);
+    expect(atGuest.writable()).toBe(0);
+    expect(atHost.bytes).toEqual([]);
+  });
+
+  it('disconnect() on `connected` leaves the other listeners ending on disconnected', () => {
+    const s = setup();
+    const h = s.host.listen().open();
+    const g = s.guest.dial(A).open();
+    g.onStateChange((state) => {
+      if (state === 'connected') g.disconnect();
+    });
+    const second = watch(g);
+    h.connect();
+    g.connect();
+    s.sched.advanceBy(100);
+    expect(second.states).toEqual([
+      ['connecting', undefined],
+      ['disconnected', undefined],
+    ]);
+  });
+
+  it('dispose() is final: a later open() never waits, dials or connects', () => {
+    const s = setup();
+    const listener = s.host.listen();
+    const dialler = s.guest.dial(A);
+    listener.dispose();
+    dialler.dispose();
+
+    // A late redial on either side, against a live peer, gets nowhere.
+    const liveHost = s.host.listen().open();
+    liveHost.connect();
+    const lateDial = dialler.open();
+    const atDial = watch(lateDial);
+    expect(lateDial.connect().ok).toBe(true);
+    s.sched.advanceBy(100);
+    expect(atDial.states).toEqual([
+      ['connecting', undefined],
+      ['disconnected', 'connect_failed'],
+    ]);
+    expect(liveHost.state()).toBe('connecting');
+    liveHost.disconnect();
+
+    const lateListen = listener.open();
+    const atListen = watch(lateListen);
+    expect(lateListen.connect().ok).toBe(true);
+    const liveDial = s.guest.dial(A).open();
+    liveDial.connect();
+    s.sched.advanceBy(100);
+    expect(atListen.states).toEqual(atDial.states);
+    expect(liveDial.state()).toBe('disconnected');
+    expect(s.sched.pending()).toBe(0);
+  });
+
   it('survives many connect and drop cycles with no timers left', () => {
     const s = setup();
     const listener = s.host.listen();

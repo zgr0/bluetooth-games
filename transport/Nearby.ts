@@ -8,7 +8,18 @@ export type NearbyError = { readonly kind: NearbyErrorKind };
 export type RawAd = { readonly advert: Uint8Array; readonly nickname: string };
 export type ClassicDevice = { readonly name: string; readonly address: string };
 
-/** Makes links to ONE peer. Every open() is a fresh connection; the caller calls connect(). */
+/**
+ * Makes links to ONE peer. Every open() is a fresh connection; the caller calls connect().
+ *
+ * Lifetime, which implementations must keep:
+ * - open() silences and closes the transport it replaces.
+ * - dispose() does the same and is final: a transport opened afterwards never
+ *   waits, dials or connects, and its connect() reports `disconnected` with
+ *   `connect_failed`. A late redial timer must not start the radio again after
+ *   the player has left.
+ * - A silenced transport delivers nothing more, not even the rest of an event
+ *   it was in the middle of. It may still be told to disconnect().
+ */
 export interface PeerConnector {
   open(): Transport;
   dispose(): void;

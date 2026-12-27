@@ -58,12 +58,15 @@ class NearbyTransport implements Transport {
   constructor(
     private readonly world: World,
     private readonly self: Phone,
-    private readonly target: string | null
+    private readonly target: string | null,
+    /** Opened by a disposed connector: may never reach the radio. */
+    private readonly dead: boolean
   ) {}
 
   connect(): Result<void, TransportError> {
     if (this.retired) return err(E_CONNECT_FAILED);
     if (this.st === 'connecting' || this.st === 'connected') return err(E_ALREADY);
+    if (this.dead) return this.fail(0);
     if (this.target === null) {
       this.self.waiting = this;
       this.move('connecting');
@@ -74,14 +77,7 @@ class NearbyTransport implements Transport {
     const first = this.self.address < this.target;
     const mine = first ? link.a : link.b;
     // E_ALREADY here means the listener has not noticed that the old link is dead.
-    if (!host || !mine.connect().ok) {
-      this.failTimer = this.world.sched.after(link.options().connectDelayMs, () => {
-        this.failTimer = 0;
-        this.move('disconnected', E_CONNECT_FAILED);
-      });
-      this.move('connecting');
-      return OK_VOID;
-    }
+    if (!host || !mine.connect().ok) return this.fail(link.options().connectDelayMs);
     this.attach(link, mine);
     const theirs = first ? link.b : link.a;
     // A cut link takes only the dialler through the attempt; the listener keeps waiting.
@@ -89,6 +85,16 @@ class NearbyTransport implements Transport {
       host.self.waiting = null;
       host.attach(link, theirs);
     }
+    this.move('connecting');
+    return OK_VOID;
+  }
+
+  /** A connect that gets nowhere reports so later, like a real one. */
+  private fail(delayMs: number): Result<void, TransportError> {
+    this.failTimer = this.world.sched.after(delayMs, () => {
+      this.failTimer = 0;
+      this.move('disconnected', E_CONNECT_FAILED);
+    });
     this.move('connecting');
     return OK_VOID;
   }
@@ -142,19 +148,27 @@ class NearbyTransport implements Transport {
   }
 
   private attach(link: FakeLink, ep: FakeTransport): void {
-    const off = [
+    const end = { link, ep, off: [] as Unsubscribe[] };
+    this.end = end;
+    // A listener may close or replace us mid-event; the rest must then not hear it.
+    end.off.push(
       ep.onReceive((chunk) => {
-        for (const cb of this.receivers.slice()) cb(chunk);
+        for (const cb of this.receivers.slice()) {
+          if (this.end !== end) return;
+          cb(chunk);
+        }
       }),
       ep.onWritable(() => {
-        for (const cb of this.writableListeners.slice()) cb();
+        for (const cb of this.writableListeners.slice()) {
+          if (this.end !== end) return;
+          cb();
+        }
       }),
       ep.onStateChange((s, e) => {
         if (s === 'disconnected') this.detach();
         this.move(s, e);
-      }),
-    ];
-    this.end = { link, ep, off };
+      })
+    );
   }
 
   private detach(): void {
@@ -164,12 +178,16 @@ class NearbyTransport implements Transport {
 
   private move(s: TransportState, e?: TransportError): void {
     this.st = s;
-    for (const cb of this.stateListeners.slice()) cb(s, e);
+    for (const cb of this.stateListeners.slice()) {
+      if (this.st !== s || this.retired) return;
+      cb(s, e);
+    }
   }
 }
 
 function connector(world: World, self: Phone, target: string | null): PeerConnector {
   let current: NearbyTransport | null = null;
+  let disposed = false;
   const drop = () => {
     current?.retire();
     current = null;
@@ -177,10 +195,13 @@ function connector(world: World, self: Phone, target: string | null): PeerConnec
   return {
     open: () => {
       drop();
-      current = new NearbyTransport(world, self, target);
+      current = new NearbyTransport(world, self, target, disposed);
       return current;
     },
-    dispose: drop,
+    dispose: () => {
+      disposed = true;
+      drop();
+    },
   };
 }
 
