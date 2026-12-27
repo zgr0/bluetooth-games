@@ -6,6 +6,7 @@ import type { ProfileName } from '../transport/fake/profiles';
 import { Button, Chip, INK, MINE, MUTED, THEIRS } from './controls';
 import type { PongHud, PongStatus, PongThread } from './demo/pongHost';
 import { HudView } from './hud/DebugHud';
+import { strings } from './i18n/strings';
 import { describeEnd } from './lobbyMessages';
 import { fieldSize, fingerToField, UNITS_BALL_R, UNITS_H, UNITS_PADDLE_HALF, UNITS_PADDLE_INSET, UNITS_W } from './pong/field';
 import { startPong, type PongClient } from './worker/pongClient';
@@ -156,7 +157,7 @@ function statusText(s: PongStatus): string {
     case 'round_over':
       return p.result.kind === 'draw' ? 'Draw!' : p.result.player === s.me ? 'You won!' : 'You lost';
     case 'ended': {
-      const m = describeEnd(p.reason);
+      const m = describeEnd(p.reason, strings('en'));
       return `${m.title}. ${m.body}`;
     }
   }

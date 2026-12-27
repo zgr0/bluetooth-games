@@ -1,5 +1,8 @@
 import type { EndReason } from '../framework/match/lobbyFsm';
+import type { RoomEnd } from '../framework/room/room';
 import type { SessionFailure } from '../protocol/session';
+import type { NearbyErrorKind } from '../transport/Nearby';
+import type { Strings } from './i18n/strings';
 
 export type EndMessage = { readonly title: string; readonly body: string };
 
@@ -8,60 +11,89 @@ export type EndMessage = { readonly title: string; readonly body: string };
  * to a message (exhaustive switches): an unexplained "Disconnected" is what
  * makes people think the app is broken.
  */
-export function describeEnd(reason: EndReason): EndMessage {
+export function describeEnd(reason: EndReason, s: Strings): EndMessage {
   switch (reason.kind) {
     case 'left':
-      return { title: 'You left the game', body: 'The connection was closed.' };
+      return s.ends.left;
     case 'peer_left':
-      return { title: 'Your friend left', body: 'They ended the game.' };
+      return s.ends.peerLeft;
     case 'game_mismatch':
-      return {
-        title: 'Different game versions',
-        body: 'You and your friend have different versions of this game. Update the app on both phones and try again.',
-      };
+      return s.ends.gameMismatch;
     case 'desync':
-      return {
-        title: 'Game out of sync',
-        body: 'The two phones disagreed about the game, so it was stopped. Start a new game to keep playing.',
-      };
+      return s.ends.desync;
     case 'bad_message':
-      return {
-        title: 'Connection problem',
-        body: "Your friend's phone sent something this app does not understand. Make sure you both have the latest version.",
-      };
+      return s.ends.badMessage;
     case 'send_failed':
-      return { title: 'Connection problem', body: 'The connection fell too far behind. Reconnect to keep playing.' };
+      return s.ends.sendFailed;
     case 'session':
-      return describeFailure(reason.failure);
+      return describeFailure(reason.failure, s);
   }
 }
 
-export function describeFailure(f: SessionFailure): EndMessage {
+export function describeFailure(f: SessionFailure, s: Strings): EndMessage {
   switch (f.kind) {
     case 'version_mismatch':
-      return f.remoteVersion > f.localVersion
-        ? {
-            title: 'Update needed',
-            body: 'Your friend has a newer version of the app. Update the app on this phone to play together.',
-          }
-        : {
-            title: 'Update needed',
-            body: "Your friend's app is out of date. Ask them to update it, then connect again.",
-          };
+      return f.remoteVersion > f.localVersion ? s.ends.updateMine : s.ends.updateTheirs;
     case 'role_conflict':
-      return { title: "Couldn't connect", body: 'Both phones tried to host. One of you should join instead.' };
+      return s.ends.bothHost;
     case 'seed_mismatch':
     case 'not_a_peer':
     case 'rejected':
     case 'protocol_error':
-      return { title: "Couldn't connect", body: 'The other device is not running a compatible version of this game.' };
+      return s.ends.incompatible;
     case 'handshake_timeout':
     case 'connect_failed':
-      return { title: "Couldn't connect", body: "Your friend's phone didn't answer. Keep the phones close and try again." };
+      return s.ends.noAnswer;
     case 'link_lost':
     case 'peer_timeout':
     case 'peer_unresponsive':
     case 'write_stalled':
-      return { title: 'Connection lost', body: 'The Bluetooth connection dropped. Keep the phones close and reconnect.' };
+      return s.ends.linkLost;
+  }
+}
+
+/** The whole room is gone, not just one match, so these say how to get together again. */
+export function describeRoomEnd(e: RoomEnd, s: Strings): EndMessage {
+  switch (e.kind) {
+    case 'left':
+      return s.ends.roomLeft;
+    case 'peer_left':
+      return s.ends.roomPeerLeft;
+    case 'wrong_host':
+      return s.ends.wrongHost;
+    case 'bad_message':
+      return s.ends.badMessage;
+    case 'refused':
+      return describeRefusal(e.reason, s);
+    case 'session':
+      return describeFailure(e.failure, s);
+  }
+}
+
+function describeRefusal(reason: Extract<RoomEnd, { kind: 'refused' }>['reason'], s: Strings): EndMessage {
+  switch (reason) {
+    case 'wrong_code':
+      return s.ends.wrongHost;
+    case 'busy':
+      return s.ends.hostBusy;
+  }
+}
+
+/** The radio errors also happen while hosting, so their texts fit both. */
+export function describeJoinFailure(reason: 'not_found' | NearbyErrorKind | RoomEnd, s: Strings): EndMessage {
+  if (typeof reason !== 'string') return describeRoomEnd(reason, s);
+  switch (reason) {
+    case 'not_found':
+      return s.problems.notFound;
+    case 'bluetooth_off':
+      return s.problems.bluetoothOff;
+    case 'permission_denied':
+      return s.problems.permissionDenied;
+    case 'unsupported':
+      return s.problems.unsupported;
+    case 'advertise_failed':
+      return s.problems.advertiseFailed;
+    case 'scan_failed':
+      return s.problems.scanFailed;
   }
 }

@@ -1,0 +1,424 @@
+import type { RoomNotice } from '../../framework/room/room';
+import type { BestOf } from '../../framework/room/series';
+
+/**
+ * Every text the player sees, in both languages. Plain data and functions
+ * without React Native, so that tests and any thread can load it.
+ *
+ * Rules for changing a text:
+ * - Write it in the case it is shown in. toUpperCase() turns the Turkish i into
+ *   the wrong letter.
+ * - In Turkish, never attach a suffix to a name or a number that is passed in:
+ *   the right one depends on its vowels. Build the sentence around it.
+ * - One word per thing. Round: "el". Match, which is the whole best-of-N: "maç".
+ *   Host: "oyun kurmak". Join: "katılmak". Rematch: "rövanş". Lobby: "lobi".
+ *   The code never says "series" to the player.
+ * - Say what to do next, and never whose fault it is.
+ */
+
+export type Lang = 'en' | 'tr';
+
+const en = {
+  // --- used on several screens ---
+  appTitle: 'Bluetooth Games',
+  back: 'Back',
+  cancel: 'Cancel',
+  tryAgain: 'Try again',
+  leave: 'Leave',
+  backToLobby: 'Back to lobby',
+  waitingForFriend: 'Waiting for your friend…',
+  /** Shown for a player who has not typed a name. */
+  noName: 'Player',
+
+  // --- home ---
+  nickname: 'Your name',
+  host: 'Host a game',
+  join: 'Join a game',
+  hostOnly: 'This phone can host but not join. Ask your friend to join you.',
+  language: 'Language',
+  /** This language's own name for itself. */
+  languageName: 'English',
+  sound: 'Sound',
+  vibration: 'Vibration',
+
+  // --- before Android's own dialogs, by PrimerStep ---
+  primers: {
+    bluetooth: {
+      explain: {
+        title: 'Connect your phones',
+        body: 'You play over Bluetooth, so Android will ask if the game may connect to nearby devices.',
+        button: 'Continue',
+      },
+      denied: {
+        title: 'Connect your phones',
+        body: "Without this permission the two phones can't connect to each other.",
+        button: 'Allow',
+      },
+      open_settings: {
+        title: 'Connect your phones',
+        body: 'Turn on the “Nearby devices” permission in Settings, then come back here.',
+        button: 'Open settings',
+      },
+    },
+    // A refusal here is not final: the host screen says `notVisible` and offers `makeVisible`.
+    visible: {
+      explain: {
+        title: 'Let your friend find you',
+        body: "Android will now ask to make this phone visible to other devices for a few minutes, so that your friend's phone can find it.",
+        button: 'Continue',
+      },
+    },
+    camera: {
+      explain: {
+        title: 'Scan the QR code',
+        body: "The camera is only used to read the QR code on your friend's screen.",
+        button: 'Continue',
+      },
+      denied: {
+        title: 'Scan the QR code',
+        body: 'Scanning needs the camera. You can also go back and pick your friend from the list.',
+        button: 'Allow',
+      },
+      open_settings: {
+        title: 'Scan the QR code',
+        body: 'Turn on the camera permission in Settings, or go back and pick your friend from the list.',
+        button: 'Open settings',
+      },
+    },
+  },
+
+  // --- hosting ---
+  gameCode: 'Game code',
+  qrHint: 'Your friend can scan this QR code or pick you from their list.',
+  notVisible: "Your friend's phone can't find this one right now.",
+  makeVisible: 'Make visible',
+
+  // --- joining ---
+  gamesNearby: 'Games nearby',
+  noGamesYet: 'Looking for games nearby…',
+  noGamesYetBody: 'Ask your friend to host a game. It will show up here.',
+  searching: "Looking for your friend's phone…",
+  searchingBody: "This can take a little while, and that's normal. Keep the phones close.",
+  connecting: 'Connecting…',
+  scanQr: 'Scan QR code',
+  unrelatedQr: "That's a different QR code. Scan the one on your friend's screen.",
+
+  // --- lobby ---
+  you: 'You',
+  connected: 'Connected',
+  whichGame: 'Which game?',
+  /** By game id. */
+  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong' } as Readonly<Record<number, string>>,
+  howManyRounds: 'How many rounds?',
+  bestOf: { 1: 'One round', 3: 'Best of 3', 5: 'Best of 5' } satisfies Record<BestOf, string>,
+  isChoosing: (name: string) => `${name} is choosing…`,
+  start: 'Start',
+  powerSaveMine: 'Battery saver is on. Games may lag on this phone.',
+  powerSavePeer: (name: string) => `Battery saver is on on ${name}'s phone. Games may lag.`,
+  /** By RoomNotice kind. Both players read them, and only the host can start a match. */
+  notices: {
+    peer_left_match: "Your friend left the match. You're both back in the lobby.",
+    game_mismatch: 'Your phones have different versions of this game. Try another game, or update the app on both phones.',
+    match_failed: 'Something went wrong and the match stopped. You can go on with a new one.',
+  } satisfies Record<RoomNotice['kind'], string>,
+
+  // --- match ---
+  yourTurn: 'Your turn',
+  friendsTurn: "Your friend's turn",
+  roundWon: 'You won this round!',
+  roundLost: 'Your friend won this round',
+  roundDraw: "Draw! This round doesn't count.",
+  /** For screen readers, which cannot make sense of "2 – 1". */
+  scoreSpoken: (mine: number, theirs: number) => `You ${mine}, your friend ${theirs}`,
+  cellEmpty: (cell: number) => `Square ${cell}, empty`,
+  cellTaken: (cell: number, mark: string) => `Square ${cell}, ${mark}`,
+  pongField: 'Pong field. Slide your finger to move your paddle.',
+
+  // --- between rounds and after the match ---
+  score: 'Score',
+  nextRoundIn: (seconds: number) => `Next round in ${seconds}…`,
+  nextRound: 'Next round',
+  matchWon: 'You won the match!',
+  matchLost: 'Your friend won the match',
+  rematch: 'Rematch',
+  friendWantsRematch: 'Your friend wants a rematch',
+
+  // --- the link is in trouble ---
+  holdOn: 'Hold on…',
+  holdOnBody: 'The connection is slow.',
+  reconnecting: 'Reconnecting',
+  reconnectingBody: 'Your score is safe. This round will start again.',
+  gaveUp: "Couldn't reconnect",
+  gaveUpBody: 'Keep the phones close and Bluetooth on.',
+
+  // --- simulated mode ---
+  simulatedPhone: 'Simulated phone',
+  cutLink: 'Cut link',
+
+  // --- why it ended; lobbyMessages.ts picks one ---
+  ends: {
+    left: { title: 'You left the game', body: 'The connection was closed.' },
+    peerLeft: { title: 'Your friend left', body: 'They ended the game.' },
+    gameMismatch: {
+      title: 'Different game versions',
+      body: 'You and your friend have different versions of this game. Update the app on both phones and try again.',
+    },
+    desync: {
+      title: 'Game out of sync',
+      body: 'The two phones disagreed about the game, so it was stopped. Start a new game to keep playing.',
+    },
+    badMessage: {
+      title: 'Connection problem',
+      body: "Your friend's phone sent something this app does not understand. Make sure you both have the latest version.",
+    },
+    sendFailed: { title: 'Connection problem', body: 'The connection fell too far behind. Reconnect to keep playing.' },
+    updateMine: {
+      title: 'Update needed',
+      body: 'Your friend has a newer version of the app. Update the app on this phone to play together.',
+    },
+    updateTheirs: {
+      title: 'Update needed',
+      body: "Your friend's app is out of date. Ask them to update it, then connect again.",
+    },
+    bothHost: { title: "Couldn't connect", body: 'Both phones tried to host. One of you should join instead.' },
+    incompatible: { title: "Couldn't connect", body: 'The other device is not running a compatible version of this game.' },
+    noAnswer: { title: "Couldn't connect", body: "Your friend's phone didn't answer. Keep the phones close and try again." },
+    linkLost: { title: 'Connection lost', body: 'The Bluetooth connection dropped. Keep the phones close and reconnect.' },
+
+    roomLeft: { title: 'You left the game', body: 'To play again, one of you hosts and the other joins.' },
+    roomPeerLeft: { title: 'Your friend left', body: 'To play again, one of you hosts and the other joins.' },
+    wrongHost: {
+      title: "That's a different game",
+      body: 'Pick your friend from the list again, or scan the QR code on their screen.',
+    },
+    hostBusy: {
+      title: 'This game is full',
+      body: "Someone else is already playing with your friend. Try again when they're done.",
+    },
+  },
+
+  // --- the radio says no, while hosting or joining ---
+  problems: {
+    notFound: {
+      title: "Couldn't find your friend",
+      body: 'Ask them to keep the game code on their screen and their phone visible. Hold the phones close and try again.',
+    },
+    bluetoothOff: { title: 'Bluetooth is off', body: 'Turn on Bluetooth and try again.' },
+    permissionDenied: {
+      title: 'Permission needed',
+      body: 'Allow access to nearby devices so that the phones can connect, then try again.',
+    },
+    unsupported: {
+      title: "This phone can't do that",
+      body: 'Swap roles: if you were hosting, let your friend host. If you were joining, host the game yourself.',
+    },
+    advertiseFailed: { title: "Couldn't host the game", body: 'Turn Bluetooth off and on, then try again.' },
+    scanFailed: { title: "Couldn't search for games", body: 'Turn Bluetooth off and on, then try again.' },
+  },
+};
+
+export type Strings = typeof en;
+
+const tr: Strings = {
+  // --- used on several screens ---
+  appTitle: 'Bluetooth Oyunları',
+  back: 'Geri',
+  cancel: 'Vazgeç',
+  tryAgain: 'Tekrar dene',
+  leave: 'Ayrıl',
+  backToLobby: 'Lobiye dön',
+  waitingForFriend: 'Arkadaşın bekleniyor…',
+  noName: 'Oyuncu',
+
+  // --- home ---
+  nickname: 'Adın',
+  host: 'Oyun kur',
+  join: 'Oyuna katıl',
+  hostOnly: 'Bu telefon oyun kurabilir ama katılamaz. Arkadaşın sana katılsın.',
+  language: 'Dil',
+  languageName: 'Türkçe',
+  sound: 'Ses',
+  vibration: 'Titreşim',
+
+  // --- before Android's own dialogs, by PrimerStep ---
+  primers: {
+    bluetooth: {
+      explain: {
+        title: 'Telefonları bağlayalım',
+        body: 'Oyun Bluetooth ile oynandığı için Android senden yakındaki cihazlara bağlanma izni isteyecek.',
+        button: 'Devam et',
+      },
+      denied: {
+        title: 'Telefonları bağlayalım',
+        body: 'Bu izin olmadan telefonlar birbirine bağlanamıyor.',
+        button: 'İzin ver',
+      },
+      open_settings: {
+        title: 'Telefonları bağlayalım',
+        body: 'Ayarlardan “Yakındaki cihazlar” iznini aç, sonra buraya dön.',
+        button: 'Ayarları aç',
+      },
+    },
+    visible: {
+      explain: {
+        title: 'Arkadaşın seni bulsun',
+        body: 'Arkadaşının telefonu seninkini bulabilsin diye Android, bu telefonu birkaç dakikalığına diğer cihazlara görünür yapmak için izin isteyecek.',
+        button: 'Devam et',
+      },
+    },
+    camera: {
+      explain: {
+        title: 'QR kodunu okut',
+        body: 'Kamera yalnızca arkadaşının ekranındaki QR kodunu okumak için kullanılıyor.',
+        button: 'Devam et',
+      },
+      denied: {
+        title: 'QR kodunu okut',
+        body: 'Kodu okutmak için kamera gerekiyor. İstersen geri dönüp arkadaşını listeden de seçebilirsin.',
+        button: 'İzin ver',
+      },
+      open_settings: {
+        title: 'QR kodunu okut',
+        body: 'Ayarlardan kamera iznini aç ya da geri dönüp arkadaşını listeden seç.',
+        button: 'Ayarları aç',
+      },
+    },
+  },
+
+  // --- hosting ---
+  gameCode: 'Oyun kodu',
+  qrHint: 'Arkadaşın bu QR kodunu okutabilir ya da seni listeden seçebilir.',
+  notVisible: 'Arkadaşının telefonu şu an bu telefonu bulamıyor.',
+  makeVisible: 'Görünür yap',
+
+  // --- joining ---
+  gamesNearby: 'Yakındaki oyunlar',
+  noGamesYet: 'Yakındaki oyunlar aranıyor…',
+  noGamesYetBody: 'Arkadaşın oyun kursun, burada görünecek.',
+  searching: 'Arkadaşının telefonu aranıyor…',
+  searchingBody: 'Biraz sürebilir, bu normal. Telefonları yakın tut.',
+  connecting: 'Bağlanılıyor…',
+  scanQr: 'QR kodunu okut',
+  unrelatedQr: 'Bu başka bir QR kodu. Arkadaşının ekranındakini okut.',
+
+  // --- lobby ---
+  you: 'Sen',
+  connected: 'Bağlı',
+  whichGame: 'Hangi oyun?',
+  gameNames: { 1: 'XOX', 2: 'Pong' },
+  howManyRounds: 'Kaç el?',
+  bestOf: { 1: 'Tek el', 3: "3'te 2", 5: "5'te 3" },
+  isChoosing: (name) => `${name} seçim yapıyor…`,
+  start: 'Başla',
+  powerSaveMine: 'Pil tasarrufu açık. Oyun bu telefonda takılabilir.',
+  powerSavePeer: (name) => `${name} pil tasarrufu kullanıyor. Oyun takılabilir.`,
+  notices: {
+    peer_left_match: 'Arkadaşın maçtan ayrıldı. İkiniz de lobidesiniz.',
+    game_mismatch: 'Bu oyunun sürümü iki telefonda farklı. Başka bir oyun dene ya da uygulamayı iki telefonda da güncelle.',
+    match_failed: 'Bir sorun çıktı ve maç durdu. Yeni bir maçla devam edebilirsin.',
+  },
+
+  // --- match ---
+  yourTurn: 'Sıra sende',
+  friendsTurn: 'Sıra arkadaşında',
+  roundWon: 'Bu eli kazandın!',
+  roundLost: 'Bu eli arkadaşın kazandı',
+  roundDraw: 'Berabere! Bu el sayılmıyor.',
+  scoreSpoken: (mine, theirs) => `Sen ${mine}, arkadaşın ${theirs}`,
+  cellEmpty: (cell) => `${cell}. kare, boş`,
+  cellTaken: (cell, mark) => `${cell}. kare, ${mark}`,
+  pongField: 'Pong sahası. Raketini oynatmak için parmağını kaydır.',
+
+  // --- between rounds and after the match ---
+  score: 'Skor',
+  nextRoundIn: (seconds) => `Sonraki ele ${seconds} saniye`,
+  nextRound: 'Sonraki el',
+  matchWon: 'Maçı kazandın!',
+  matchLost: 'Maçı arkadaşın kazandı',
+  rematch: 'Rövanş',
+  friendWantsRematch: 'Arkadaşın rövanş istiyor',
+
+  // --- the link is in trouble ---
+  holdOn: 'Bir saniye…',
+  holdOnBody: 'Bağlantı yavaşladı.',
+  reconnecting: 'Yeniden bağlanılıyor',
+  reconnectingBody: 'Skorun güvende. Bu el baştan başlayacak.',
+  gaveUp: 'Yeniden bağlanılamadı',
+  gaveUpBody: 'Telefonları yakın tut, Bluetooth açık olsun.',
+
+  // --- simulated mode ---
+  simulatedPhone: 'Sanal telefon',
+  cutLink: 'Bağlantıyı kes',
+
+  // --- why it ended; lobbyMessages.ts picks one ---
+  ends: {
+    left: { title: 'Oyundan ayrıldın', body: 'Bağlantı kapatıldı.' },
+    peerLeft: { title: 'Arkadaşın ayrıldı', body: 'Oyunu bitirdi.' },
+    gameMismatch: {
+      title: 'Oyun sürümleri farklı',
+      body: 'Bu oyunun sürümü iki telefonda farklı. Uygulamayı iki telefonda da güncelleyip tekrar dene.',
+    },
+    desync: {
+      title: 'Telefonlar uyuşmadı',
+      body: 'Oyun iki telefonda farklı ilerlediği için durduruldu. Devam etmek için yeni bir oyun başlat.',
+    },
+    badMessage: {
+      title: 'Bağlantı sorunu',
+      body: 'Bu uygulama, arkadaşının telefonundan gelen bir mesajı anlayamadı. İki telefonda da uygulamanın son sürümü olsun.',
+    },
+    sendFailed: { title: 'Bağlantı sorunu', body: 'Bağlantı oyuna yetişemedi. Devam etmek için yeniden bağlan.' },
+    updateMine: {
+      title: 'Güncelleme gerekiyor',
+      body: 'Arkadaşında uygulamanın daha yeni bir sürümü var. Birlikte oynamak için bu telefondaki uygulamayı güncelle.',
+    },
+    updateTheirs: {
+      title: 'Güncelleme gerekiyor',
+      body: 'Arkadaşındaki uygulama eski bir sürüm. Ona güncellemesini söyle, sonra yeniden bağlan.',
+    },
+    bothHost: { title: 'Bağlanılamadı', body: 'İki telefon da oyun kurmaya çalıştı. Biriniz kursun, diğeriniz katılsın.' },
+    incompatible: {
+      title: 'Bağlanılamadı',
+      body: 'Karşıdaki cihazda bu oyunun uyumlu bir sürümü yok. Uygulamayı iki telefonda da güncelleyip tekrar dene.',
+    },
+    noAnswer: { title: 'Bağlanılamadı', body: 'Arkadaşının telefonu yanıt vermedi. Telefonları yakın tutup tekrar dene.' },
+    linkLost: { title: 'Bağlantı koptu', body: 'Bluetooth bağlantısı kesildi. Telefonları yakın tutup yeniden bağlan.' },
+
+    roomLeft: { title: 'Oyundan ayrıldın', body: 'Tekrar oynamak için biriniz oyun kursun, diğeriniz katılsın.' },
+    roomPeerLeft: { title: 'Arkadaşın ayrıldı', body: 'Tekrar oynamak için biriniz oyun kursun, diğeriniz katılsın.' },
+    wrongHost: {
+      title: 'Bu başka bir oyun',
+      body: 'Arkadaşını listeden yeniden seç ya da onun ekranındaki QR kodunu okut.',
+    },
+    hostBusy: { title: 'Bu oyun dolu', body: 'Arkadaşın şu an başka biriyle oynuyor. Oyunları bitince tekrar dene.' },
+  },
+
+  // --- the radio says no, while hosting or joining ---
+  problems: {
+    notFound: {
+      title: 'Arkadaşın bulunamadı',
+      body: 'Arkadaşının ekranında oyun kodu açık, telefonu da görünür olsun. Telefonları yakın tutup tekrar dene.',
+    },
+    bluetoothOff: { title: 'Bluetooth kapalı', body: "Bluetooth'u açıp tekrar dene." },
+    permissionDenied: {
+      title: 'İzin gerekiyor',
+      body: 'Telefonlar bağlanabilsin diye yakındaki cihazlar için izin ver, sonra tekrar dene.',
+    },
+    unsupported: {
+      title: 'Bu telefonda olmuyor',
+      body: 'Rolleri değişin: oyunu sen kurduysan bu kez arkadaşın kursun, katılmaya çalıştıysan sen kur.',
+    },
+    advertiseFailed: { title: 'Oyun kurulamadı', body: "Bluetooth'u kapatıp aç, sonra tekrar dene." },
+    scanFailed: { title: 'Arama yapılamadı', body: "Bluetooth'u kapatıp aç, sonra tekrar dene." },
+  },
+};
+
+const ALL: Record<Lang, Strings> = { en, tr };
+
+export function strings(lang: Lang): Strings {
+  return ALL[lang];
+}
+
+/** The app's language for the phone's language tags, most wanted first. Only the first counts. */
+export function pickLang(tags: readonly string[]): Lang {
+  return tags[0]?.split('-')[0]!.toLowerCase() === 'tr' ? 'tr' : 'en';
+}

@@ -5,7 +5,10 @@ import type { EndReason } from '../../framework/match/lobbyFsm';
 import { tictactoe } from '../../games/tictactoe/tictactoe';
 import { PROTOCOL_VERSION } from '../../protocol/constants';
 import type { SessionFailure } from '../../protocol/session';
-import { describeEnd } from '../lobbyMessages';
+import { strings } from '../i18n/strings';
+import { describeEnd as describeEndIn } from '../lobbyMessages';
+
+const describeEnd = (reason: EndReason) => describeEndIn(reason, strings('en'));
 
 // Pure TS only — this runner does not render React Native components.
 

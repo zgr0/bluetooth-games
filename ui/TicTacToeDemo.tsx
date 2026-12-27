@@ -8,6 +8,7 @@ import { Button, INK, LINE, MINE, MUTED, THEIRS } from './controls';
 import { createLocalMatch, type LocalMatch } from './demo/localMatch';
 import { DebugHud } from './hud/DebugHud';
 import { logMetric } from './hud/logMetric';
+import { strings } from './i18n/strings';
 import { describeEnd } from './lobbyMessages';
 
 /** Wall-clock pacing interval for the simulated link. The ticks themselves run at 60 Hz. */
@@ -113,7 +114,7 @@ function statusText(s: MatchSnapshot<TttView>): string {
     case 'round_over':
       return p.result.kind === 'draw' ? 'Draw!' : p.result.player === s.me ? 'You won!' : 'You lost';
     case 'ended': {
-      const m = describeEnd(p.reason);
+      const m = describeEnd(p.reason, strings('en'));
       return `${m.title}. ${m.body}`;
     }
   }
