@@ -1,11 +1,10 @@
 import { tickDeadline, TickLoop, type TickTimer } from '../../framework/tickLoop';
 import type { RealtimeSnapshot } from '../../framework/match/realtimeController';
-import { FIXED_ONE } from '../../framework/fixed';
-import { PONG, type PongState } from '../../games/pong/pong';
 import type { ProfileName } from '../../transport/fake/profiles';
 import { HudSampler, type HudSample } from '../hud/hudSampler';
 import { TickGaps, type TickGapSample } from '../hud/tickGaps';
-import { glide, glideBall, NO_FINGER, packFrame, readFrame, type PongFrame } from '../pong/field';
+import { NO_FINGER } from '../pong/field';
+import { confirmedPoints, FrameSource } from '../pong/frameSource';
 import { createLocalPong, type LocalPong } from './localPong';
 
 /** Which thread the whole match runs on. */
@@ -42,14 +41,11 @@ export class PongHost {
   private readonly match: LocalPong;
   private readonly gaps = new TickGaps();
   private readonly sampler: HudSampler;
-  private readonly frame: PongFrame = { ballX: 0, ballY: 0, mine: 0, theirs: 0 };
+  private readonly frames: FrameSource;
   /** Reused: a new one per tick would feed the GC. */
   private readonly intent: { x: number | null } = { x: null };
   private points: readonly [number, number] = [0, 0];
   private disposed = false;
-  private ticksSinceFrame = 0;
-  /** What was last drawn; null before the first frame. */
-  private drawn: PongFrame | null = null;
 
   constructor(
     private readonly cfg: PongMatchConfig,
@@ -60,10 +56,11 @@ export class PongHost {
       seed: cfg.seed,
       onTick: () => {
         this.gaps.tick(ports.now());
-        this.ticksSinceFrame++;
+        this.frames.tick();
       },
       onMetric: (line) => this.everySecond(line),
     });
+    this.frames = new FrameSource(this.match.player);
     this.sampler = new HudSampler(this.match.session, this.match.player);
     this.match.player.onChange(() => this.report());
   }
@@ -77,15 +74,12 @@ export class PongHost {
     player.setInput(this.intent);
     this.match.pace(realMs);
 
-    const now = player.view();
-    const remote = player.remoteView();
-    const sure = player.confirmedView();
-    if (now === null || remote === null || sure === null) return;
-    readFrame(now, remote, player.snapshot().me ?? 0, this.frame);
-    this.ports.showFrame(packFrame(this.smooth(now, sure)));
-    // Points come from confirmed ticks only: a guessed one could be taken back.
-    if (sure[PONG.SCORE0] !== this.points[0] || sure[PONG.SCORE1] !== this.points[1]) {
-      this.points = [sure[PONG.SCORE0]!, sure[PONG.SCORE1]!];
+    const frame = this.frames.next();
+    if (frame === null) return;
+    this.ports.showFrame(frame);
+    const points = confirmedPoints(player, this.points);
+    if (points !== this.points) {
+      this.points = points;
       this.report();
     }
   }
@@ -97,26 +91,6 @@ export class PongHost {
   dispose(): void {
     this.disposed = true;
     this.match.dispose();
-  }
-
-  /** Only the drawing is smoothed; the sim keeps the exact positions. */
-  private smooth(now: Readonly<PongState>, sure: Readonly<PongState>): PongFrame {
-    const f = this.frame;
-    const ticks = this.ticksSinceFrame;
-    this.ticksSinceFrame = 0;
-    if (this.drawn === null) return (this.drawn = { ...f });
-    const d = this.drawn;
-    d.mine = f.mine;
-    d.theirs = glide(d.theirs, f.theirs, ticks);
-    if (now[PONG.SERVE_IN] === 0) {
-      glideBall(d, f.ballX, f.ballY, Math.hypot(now[PONG.VX]!, now[PONG.VY]!) / FIXED_ONE, ticks);
-    } else if (now[PONG.SCORE0] === sure[PONG.SCORE0] && now[PONG.SCORE1] === sure[PONG.SCORE1]) {
-      d.ballX = f.ballX;
-      d.ballY = f.ballY;
-    }
-    // Else the point is still a guess: leave the ball where it went out, rather
-    // than have it jump to the centre and perhaps back.
-    return d;
   }
 
   private report(): void {

@@ -43,7 +43,7 @@ export function createLocalMatch(o: LocalMatchOptions): LocalMatch {
   const { hostSession, guestSession } = phones;
   const host = new MatchController(hostSession, tictactoe);
   const guest = new MatchController(guestSession, tictactoe);
-  const bot = guestBot(guest, o.seed, Math.max(1, Math.round(((o.botThinkMs ?? 700) * 60) / 1000)));
+  const bot = tttBot(guest, o.seed, Math.max(1, Math.round(((o.botThinkMs ?? 700) * 60) / 1000)));
   const matchStats = () => ({ rollbacks: 0, tick: phones.hostTick() });
   const reporter = new MetricsReporter(hostSession, { stats: matchStats }, o.onMetric ?? (() => {}));
 
@@ -75,12 +75,12 @@ export function createLocalMatch(o: LocalMatchOptions): LocalMatch {
   };
 }
 
-/** The simulated player: picks a random free cell on its turn, always wants a rematch. */
-function guestBot(guest: TttController, seed: number, thinkTicks: number): (tick: number) => void {
+/** The simulated player, in either role: picks a random free cell on its turn, always wants a rematch. Call it once per tick. */
+export function tttBot(player: TttController, seed: number, thinkTicks: number): (tick: number) => void {
   let rng = deriveSeed(seed, 20) || 1;
   let readyAt = -1;
   return (tick) => {
-    const s = guest.snapshot();
+    const s = player.snapshot();
     const p = s.phase;
     const wantsToAct =
       (p.kind === 'playing' && s.view !== null && s.view.isMyTurn && !s.awaitingHost) || (p.kind === 'round_over' && !p.localRematch);
@@ -92,7 +92,7 @@ function guestBot(guest: TttController, seed: number, thinkTicks: number): (tick
     if (tick < readyAt) return;
     readyAt = -1;
     if (p.kind === 'round_over') {
-      guest.requestRematch();
+      player.requestRematch();
       return;
     }
     const free: number[] = [];
@@ -100,6 +100,6 @@ function guestBot(guest: TttController, seed: number, thinkTicks: number): (tick
       if (c === '') free.push(i);
     });
     rng = xorshift32(rng);
-    guest.submit({ cell: free[rng % free.length]! });
+    player.submit({ cell: free[rng % free.length]! });
   };
 }

@@ -43,6 +43,22 @@ export type LocalPhones = {
  */
 export const MAX_CATCH_UP_MS = 1000;
 
+/** Makes a virtual world follow the wall clock: call the result with the time, any monotonic ms. */
+export function createPacer(sched: VirtualScheduler): (realMs: number) => void {
+  let origin: number | null = null;
+  return (realMs) => {
+    if (origin === null) origin = realMs - sched.now();
+    // Whole ms: the scheduler, like a phone's clock, has no fractions.
+    let target = Math.floor(realMs - origin);
+    if (target - sched.now() > MAX_CATCH_UP_MS) {
+      // Paused too long: skip the gap rather than simulate it.
+      origin += target - sched.now() - MAX_CATCH_UP_MS;
+      target = sched.now() + MAX_CATCH_UP_MS;
+    }
+    if (target > sched.now()) sched.advanceTo(target);
+  };
+}
+
 export function createLocalPhones(profile: ProfileName, seed: number): LocalPhones {
   const sched = new VirtualScheduler();
   const link = createFakeLink({ scheduler: sched, seed, options: profile });
@@ -66,7 +82,7 @@ export function createLocalPhones(profile: ProfileName, seed: number): LocalPhon
 
   let hostLoop: TickLoop | null = null;
   let guestLoop: TickLoop | null = null;
-  let origin: number | null = null;
+  const follow = createPacer(sched);
   let disposed = false;
   return {
     hostSession,
@@ -83,16 +99,7 @@ export function createLocalPhones(profile: ProfileName, seed: number): LocalPhon
     },
     hostTick: () => hostLoop?.tick() ?? 0,
     pace(realMs) {
-      if (disposed) return;
-      if (origin === null) origin = realMs - sched.now();
-      // Whole ms: the scheduler, like a phone's clock, has no fractions.
-      let target = Math.floor(realMs - origin);
-      if (target - sched.now() > MAX_CATCH_UP_MS) {
-        // Paused too long: skip the gap rather than simulate it.
-        origin += target - sched.now() - MAX_CATCH_UP_MS;
-        target = sched.now() + MAX_CATCH_UP_MS;
-      }
-      if (target > sched.now()) sched.advanceTo(target);
+      if (!disposed) follow(realMs);
     },
     now: () => sched.now(),
     dispose(dropControllers) {
