@@ -50,7 +50,8 @@ export function MatchScreen() {
         {board?.kind === 'ttt' ? <TicTacToe view={board.view} active={active} /> : null}
         {/* A decided match that came back after a lost link has no board any more. */}
         {board === null && room.stage === 'series_over' ? (
-          <View style={styles.noBoard}>
+          // The overlay has its own, and two of them are one too many.
+          <View style={[styles.noBoard, isCovered(room.link) && styles.unseen]}>
             <PairMark friend="here" size={1.6} />
           </View>
         ) : null}
@@ -149,13 +150,16 @@ function TicTacToe({ view, active }: { view: TttView | null; active: boolean }) 
       <Text style={[styles.turn, { color: mine ? MINE : THEIRS }]} maxFontSizeMultiplier={1.3} numberOfLines={1} adjustsFontSizeToFit accessibilityLiveRegion="polite">
         {view === null || over ? '' : mine ? s.yourTurn : s.friendsTurn}
       </Text>
-      <TttBoard
-        view={view}
-        size={size}
-        canMove={active && mine}
-        onMove={(cell) => send({ type: 'move', intent: { cell } })}
-        label={(cell, mark) => (mark === '' ? s.cellEmpty(cell) : s.cellTaken(cell, mark))}
-      />
+      {/* Not before onLayout has told how large it can be. */}
+      {size > 0 ? (
+        <TttBoard
+          view={view}
+          size={size}
+          canMove={active && mine}
+          onMove={(cell) => send({ type: 'move', intent: { cell } })}
+          label={(cell, mark) => (mark === '' ? s.cellEmpty(cell) : s.cellTaken(cell, mark))}
+        />
+      ) : null}
     </View>
   );
 }
@@ -175,6 +179,7 @@ const styles = StyleSheet.create({
   askedText: { fontSize: 15, fontWeight: '700', color: '#fff', textAlign: 'center' },
   space: { flex: 1, alignSelf: 'stretch' },
   noBoard: { flex: 1, justifyContent: 'center', paddingBottom: PANEL_H },
+  unseen: { opacity: 0 },
   ttt: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   turn: { height: TURN_H, fontSize: 28, fontWeight: '900', textAlign: 'center', textAlignVertical: 'center', paddingHorizontal: 16 },
 });

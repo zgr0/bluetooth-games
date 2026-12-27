@@ -46,12 +46,15 @@ export function SeriesPanel() {
         <Text style={[styles.title, { color }]} maxFontSizeMultiplier={MAX_SCALE} accessibilityRole="header" accessibilityLiveRegion="polite">
           {title}
         </Text>
-        <Text
-          style={[styles.score, !roomy && styles.scoreSmall]}
-          maxFontSizeMultiplier={1.2}
-          accessibilityLabel={`${s.score}: ${s.scoreSpoken(series.wins[me], series.wins[1 - me]!)}`}>
-          <Text style={{ color: MINE }}>{series.wins[me]}</Text> – <Text style={{ color: THEIRS }}>{series.wins[1 - me]}</Text>
-        </Text>
+        {/* The header has it too. On a small screen the winning line is worth more. */}
+        {roomy ? (
+          <Text
+            style={styles.score}
+            maxFontSizeMultiplier={1.2}
+            accessibilityLabel={`${s.score}: ${s.scoreSpoken(series.wins[me], series.wins[1 - me]!)}`}>
+            <Text style={{ color: MINE }}>{series.wins[me]}</Text> – <Text style={{ color: THEIRS }}>{series.wins[1 - me]}</Text>
+          </Text>
+        ) : null}
         {kind === 'next' ? (
           <>
             {ready || waits ? <Line text={s.waitingForFriend} /> : <Countdown since={since} />}
@@ -114,7 +117,5 @@ const styles = StyleSheet.create({
   card: { backgroundColor: '#fff', borderRadius: 22, borderWidth: 3, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14 },
   title: { fontSize: 24, fontWeight: '900', textAlign: 'center' },
   score: { fontSize: 52, fontWeight: '900', color: MUTED, textAlign: 'center', fontVariant: ['tabular-nums'] },
-  // Leaves more of the board to be seen.
-  scoreSmall: { fontSize: 34 },
   line: { fontSize: 17, minHeight: 24, color: MUTED, textAlign: 'center', marginBottom: 8, fontVariant: ['tabular-nums'] },
 });
