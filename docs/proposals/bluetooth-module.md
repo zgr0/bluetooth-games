@@ -424,7 +424,9 @@ class ReceiveBuffer(capacity: Int) {
 
 #### `native/bluetooth/android/src/main/java/com/btgames/bluetooth/Link.kt`
 
-Every link reports exactly one end, whichever comes first: the attempt fails, the time limit, a read or write that fails, Bluetooth going off, or our own close. Closing happens on another thread, so that a close that hangs cannot hold up the report.
+Every link reports exactly one end, whichever comes first: the attempt fails, the time limit, a read or write that fails, Bluetooth going off, or our own close. Every close has a thread of its own, so one that hangs holds up neither the report nor another close. A new link waits up to 1 s for the closes before it, because a socket that is not closed yet may still hold the channel. It then goes on without them.
+
+After a failed write the read thread may go on for up to 300 ms. The friend may have said goodbye and hung up, and those last bytes can still be on their way in.
 
 ```kotlin
 package com.btgames.bluetooth
@@ -434,12 +436,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -480,11 +480,56 @@ private const val LAST_WRITE_MS = 300L
 /** How long a new link waits for the sockets before it to be closed. */
 private const val CLOSE_WAIT_MS = 1000L
 
+/** How long the read thread may go on after a write has failed. */
+private const val LAST_READ_MS = 300L
+
+/**
+ * The sockets that are being closed. Each on a thread of its own: one that hangs
+ * holds up neither the report of the end nor another close.
+ */
+class Closing {
+  private val lock = Object()
+  private val links = HashSet<Int>()
+
+  /** Call it before anybody can know that the link has ended, so that the next link waits for it. */
+  fun announce(id: Int) {
+    synchronized(lock) { links.add(id) }
+  }
+
+  fun run(id: Int, close: () -> Unit) {
+    thread(name = "bt-close-$id", isDaemon = true) {
+      try {
+        close()
+      } finally {
+        synchronized(lock) {
+          links.remove(id)
+          lock.notifyAll()
+        }
+      }
+    }
+  }
+
+  /** Waits for the closes that are under way now. False if one hangs. Nobody waits for that one again. */
+  fun await(maxMs: Long): Boolean = synchronized(lock) {
+    val earlier = links.toList()
+    val until = System.nanoTime() + maxMs * 1_000_000
+    while (earlier.any(links::contains)) {
+      val leftMs = (until - System.nanoTime()) / 1_000_000
+      if (leftMs <= 0) {
+        links.removeAll(earlier.toSet())
+        return false
+      }
+      lock.wait(leftMs)
+    }
+    true
+  }
+}
+
 /** One connection, from the attempt to the end. The first thing that ends it wins; all later ones are ignored. */
 class Link(
   val id: Int,
   private val attempt: Attempt,
-  private val closer: ExecutorService,
+  private val closing: Closing,
   private val log: (String) -> Unit,
 ) {
   private val lock = Any()
@@ -496,6 +541,10 @@ class Link(
   // Written under `lock`. Volatile, so that the polls read them without taking it.
   @Volatile private var connected = false
   @Volatile private var ended = false
+
+  /** Why the last write failed. The read thread ends the link soon after, and this is the better reason. */
+  @Volatile private var writeError: String? = null
+  private val readOut = CountDownLatch(1)
 
   fun start() {
     thread(name = "bt-link-$id", isDaemon = true) { run() }
@@ -537,17 +586,15 @@ class Link(
       thread(name = "bt-write-$id", isDaemon = true) { writeLoop(w.output) }
       readLoop(w.input)
     } catch (e: Exception) {
-      end(describe(e), 0)
+      end(writeError ?: describe(e), 0)
+    } finally {
+      readOut.countDown()
     }
   }
 
   /** A socket that is not closed yet may still hold the channel or the service record. */
   private fun waitForEarlierCloses() {
-    try {
-      closer.submit {}.get(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS)
-    } catch (e: TimeoutException) {
-      log("link=$id close_slow")
-    }
+    if (!closing.await(CLOSE_WAIT_MS)) log("link=$id close_slow")
   }
 
   /** False if the link ended while the attempt was still on its way. */
@@ -578,26 +625,28 @@ class Link(
         slot.done()
       }
     } catch (e: Exception) {
+      val why = describe(e)
+      writeError = why
       slot.done()
-      end(describe(e), 0)
+      slot.close()
+      // The friend may have said goodbye and hung up. Its last bytes can still be on
+      // their way through the read thread, which ends the link when it has them all.
+      readOut.await(LAST_READ_MS, TimeUnit.MILLISECONDS)
+      end(why, 0)
     }
   }
 
   private fun end(why: String, lastWriteMs: Long) {
     val w = synchronized(lock) {
       if (ended) return
+      closing.announce(id)
       ended = true
       wire
     }
     log("link=$id ended ms=${ageMs()} why=\"$why\"")
     slot.close()
     received.close()
-    // On a thread of its own: a close that hangs must not hold up the report above.
-    try {
-      closer.execute { release(w, lastWriteMs) }
-    } catch (e: RejectedExecutionException) {
-      release(w, 0) // the module is shutting down
-    }
+    closing.run(id) { release(w, lastWriteMs) }
   }
 
   private fun release(w: Wire?, lastWriteMs: Long) {
@@ -619,12 +668,12 @@ class Link(
 class Links(private val log: (String) -> Unit) {
   private val links = ConcurrentHashMap<Int, Link>()
   private val lastId = AtomicInteger(0)
-  private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(daemon("bt-timer"))
-  private val closer: ExecutorService = Executors.newSingleThreadExecutor(daemon("bt-close"))
+  private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "bt-timer").apply { isDaemon = true } }
+  private val closing = Closing()
 
   /** Starts trying at once. `limitMs` 0 waits for ever. */
   fun start(attempt: Attempt, limitMs: Long): Int {
-    val link = Link(lastId.incrementAndGet(), attempt, closer, log)
+    val link = Link(lastId.incrementAndGet(), attempt, closing, log)
     links[link.id] = link
     link.start()
     if (limitMs > 0) timers.schedule({ link.giveUp() }, limitMs, TimeUnit.MILLISECONDS)
@@ -650,10 +699,7 @@ class Links(private val log: (String) -> Unit) {
     cutAll("app gone")
     links.clear()
     timers.shutdownNow()
-    closer.shutdown() // finishes what is queued
   }
-
-  private fun daemon(name: String) = { r: Runnable -> Thread(r, name).apply { isDaemon = true } }
 }
 ```
 
@@ -792,10 +838,94 @@ private class SocketWire(private val socket: BluetoothSocket) : Wire {
 
 ### Finding each other
 
+#### `native/bluetooth/android/src/main/java/com/btgames/bluetooth/AdvertKeeper.kt`
+
+Android drops the advert when Bluetooth goes off and does not bring it back, and nothing above notices. So the module remembers the ticket and the nickname until `stopAdvertising()`, and advertises again whenever Bluetooth goes on. That is also true if the first try failed. `ShellHost` therefore has to call `stopAdvertising()` after a failure as well, when it gives the game up (part B).
+
+```kotlin
+package com.btgames.bluetooth
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** How long start() waits for Android's answer. Without one the advert counts as started. */
+private const val ANSWER_MS = 300L
+
+/**
+ * Puts one advert on the air. Calls `answer` once Android has decided, on any
+ * thread and even before it returns: null, or a NearbyErrorKind. Returns what
+ * takes the advert off the air again.
+ */
+typealias PutOnAir = (ticket: ByteArray, nickname: String, answer: (String?) -> Unit) -> () -> Unit
+
+/**
+ * Remembers which advert the room wants. Android drops it when Bluetooth goes off,
+ * and does not bring it back. The room does not notice, so this does: an advert is
+ * wanted from start() to stop(), also if it could not go on the air at first.
+ *
+ * The room's thread starts and stops, Android's main thread reports Bluetooth. No
+ * Android class in this file, so that all orders of the four can be tried without
+ * a radio.
+ */
+class AdvertKeeper(private val putOnAir: PutOnAir) {
+  private class Attempt {
+    val answered = CountDownLatch(1)
+    @Volatile var error: String? = null
+    var takeDown: () -> Unit = {}
+  }
+
+  private var wanted: Pair<ByteArray, String>? = null
+  private var current: Attempt? = null
+
+  /** Returns a NearbyErrorKind, or null if the advert is on the air. */
+  fun start(ticket: ByteArray, nickname: String): String? {
+    val attempt = synchronized(this) {
+      wanted = ticket to nickname
+      renew(ticket, nickname)
+    }
+    // Without the lock: the answer comes on the main thread, which may be waiting for it.
+    attempt.answered.await(ANSWER_MS, TimeUnit.MILLISECONDS)
+    return attempt.error
+  }
+
+  @Synchronized
+  fun stop() {
+    wanted = null
+    takeDown()
+  }
+
+  @Synchronized
+  fun bluetoothOff() = takeDown()
+
+  @Synchronized
+  fun bluetoothOn() {
+    val (ticket, nickname) = wanted ?: return
+    renew(ticket, nickname)
+  }
+
+  /** The old advert always goes first, so there are never two. */
+  private fun renew(ticket: ByteArray, nickname: String): Attempt {
+    takeDown()
+    val attempt = Attempt()
+    current = attempt
+    attempt.takeDown = putOnAir(ticket, nickname) { error ->
+      attempt.error = error
+      attempt.answered.countDown()
+    }
+    return attempt
+  }
+
+  private fun takeDown() {
+    current?.takeDown?.invoke()
+    current = null
+  }
+}
+```
+
 #### `native/bluetooth/android/src/main/java/com/btgames/bluetooth/Neighbourhood.kt`
 
 - `advertise()` waits up to 300 ms for Android's answer, because `Nearby` has no way to report a failure later. It is only called while the friend is not there, so no game waits for it. A failure after the 300 ms only shows in the log. The QR code still works then.
-- If Bluetooth goes off and on while the room is reconnecting, the advert does not come back: `ShellHost` starts it once and ignores a failure there. The friend does not need it to come back, because its phone knows the address. A friend whose app was restarted does.
+- After Bluetooth was off, the advert comes back by itself, both for a host that still waits for its first friend and while the room is reconnecting. The room listens again within about a second, because it opens a new listener every second. What probably does not come back is Android's time of visibility: see `ui/shell/shellHost.ts` in part B.
 - A device is reported when its name is known. That may be later than the device itself (`ACTION_NAME_CHANGED`), and may happen twice. `JoinFlow` does not mind.
 - The end of a sweep only counts after its beginning. The second sweep starts right after the first, and could otherwise be ended by a late message about the first. If Android never reports an end, a limit of 30 s does.
 
@@ -809,7 +939,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
-import android.bluetooth.le.BluetoothLeAdvertiser
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -821,11 +950,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-
-/** How long advertise() waits for Android's answer. Without one it counts as started. */
-private const val ADVERT_ANSWER_MS = 300L
 
 /** Android's sweep takes about 12 s, and then it still asks for names. This only ends one that got lost. */
 private const val DISCOVERY_LIMIT_MS = 30_000L
@@ -837,8 +961,8 @@ private val NICKNAME_KEY = ParcelUuid(NICKNAME_UUID)
  * Being found and finding: the BLE advert, its scan, and classic discovery.
  *
  * Android reports on the main thread, the calls come from the room's thread. Both
- * sides hold this object's lock for a moment only, except advertise(), which waits
- * for the main thread and therefore must not hold it meanwhile.
+ * sides hold this object's lock for a moment only. The advert is not under it:
+ * advertise() waits for the main thread, and AdvertKeeper has a lock of its own.
  */
 @SuppressLint("MissingPermission") // missing() is asked first, and SecurityException is caught
 class Neighbourhood(
@@ -848,31 +972,32 @@ class Neighbourhood(
 ) {
   private val main = Handler(Looper.getMainLooper())
 
-  private var advert: Pair<BluetoothLeAdvertiser, AdvertiseCallback>? = null
   private var scan: Scan? = null
   private var sweep: Sweep? = null
 
   // The advert
 
-  /** Returns a NearbyErrorKind, or null if the advert is on the air. */
-  fun advertise(ticket: ByteArray, nickname: String): String? {
-    stopAdvertising()
-    if (ticket.size > Advert.MAX_TICKET_BYTES) return "advertise_failed"
-    radio.missing(Manifest.permission.BLUETOOTH_ADVERTISE)?.let { return it }
-    val advertiser = radio.adapter?.bluetoothLeAdvertiser ?: return "unsupported"
+  private val advert = AdvertKeeper(::putOnAir)
 
-    val answered = CountDownLatch(1)
-    var failure = 0
+  /** Returns a NearbyErrorKind, or null if the advert is on the air. It stays wanted either way, until stopAdvertising(). */
+  fun advertise(ticket: ByteArray, nickname: String): String? = advert.start(ticket, nickname)
+
+  fun stopAdvertising() = advert.stop()
+
+  private fun putOnAir(ticket: ByteArray, nickname: String, answer: (String?) -> Unit): () -> Unit {
+    if (ticket.size > Advert.MAX_TICKET_BYTES) return refused(answer, "advertise_failed")
+    radio.missing(Manifest.permission.BLUETOOTH_ADVERTISE)?.let { return refused(answer, it) }
+    val advertiser = radio.adapter?.bluetoothLeAdvertiser ?: return refused(answer, "unsupported")
+
     val callback = object : AdvertiseCallback() {
       override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
         logLine("advert on")
-        answered.countDown()
+        answer(null)
       }
 
       override fun onStartFailure(errorCode: Int) {
         logLine("advert failed code=$errorCode")
-        failure = errorCode
-        answered.countDown()
+        answer("advertise_failed")
       }
     }
     val settings = AdvertiseSettings.Builder()
@@ -888,22 +1013,17 @@ class Neighbourhood(
         callback,
       )
     } catch (e: SecurityException) {
-      return "permission_denied"
+      return refused(answer, "permission_denied")
     } catch (e: IllegalStateException) {
-      return "bluetooth_off" // switched off a moment ago
+      return refused(answer, "bluetooth_off") // switched off a moment ago
     }
-    synchronized(this) { advert = advertiser to callback }
-    answered.await(ADVERT_ANSWER_MS, TimeUnit.MILLISECONDS)
-    if (failure == 0) return null
-    synchronized(this) { advert = null }
-    return "advertise_failed"
+    return { quietly { advertiser.stopAdvertising(callback) } }
   }
 
-  @Synchronized
-  fun stopAdvertising() {
-    val (advertiser, callback) = advert ?: return
-    advert = null
-    quietly { advertiser.stopAdvertising(callback) }
+  private fun refused(answer: (String?) -> Unit, why: String): () -> Unit {
+    logLine("advert refused why=$why")
+    answer(why)
+    return {}
   }
 
   private fun serviceData(key: ParcelUuid, data: ByteArray): AdvertiseData =
@@ -1060,8 +1180,11 @@ class Neighbourhood(
     stopScan()
     if (scanning != null) events.end(scanning.run, "bluetooth_off")
     endSweep("bluetooth_off")
-    stopAdvertising()
+    advert.bluetoothOff()
   }
+
+  /** Only the advert comes back. A scan and a sweep have reported their end. */
+  fun bluetoothOn() = advert.bluetoothOn()
 
   @Synchronized
   fun shutdown() {
@@ -1203,7 +1326,7 @@ For the Play Store it also has to be declared in the Play Console, with its type
 
 #### `native/bluetooth/android/src/main/java/com/btgames/bluetooth/LinkService.kt`
 
-It runs from the first connector until the last one is disposed, so also while a host waits in the lobby and between two dials.
+It runs from the first connector until the last one is disposed, so also while a host waits in the lobby and between two dials. Android refuses to start it while the app is in the background, for example if the player presses Home right after "Host". The module then tries again when the app comes back to the screen.
 
 ```kotlin
 package com.btgames.bluetooth
@@ -1240,11 +1363,12 @@ class LinkService : Service() {
     try {
       show()
       stayAwake()
+      running = true
       logLine("service on")
     } catch (e: RuntimeException) {
-      // Not allowed now. The game goes on, it only may not survive the screen going off.
+      // Not allowed now. The game goes on, and BluetoothModule tries again when the app is back on screen.
       logLine("service failed why=${e.javaClass.simpleName}")
-      stopSelf()
+      stopSelf(startId) // not if another start is on its way
     }
     return START_NOT_STICKY // without the app there is no link to keep
   }
@@ -1262,6 +1386,7 @@ class LinkService : Service() {
   override fun onDestroy() {
     wakeLock?.release()
     wakeLock = null
+    running = false
     logLine("service off")
   }
 
@@ -1302,6 +1427,11 @@ class LinkService : Service() {
   }
 
   companion object {
+    /** The service is up and shows its notification. */
+    @Volatile
+    var running = false
+      private set
+
     /**
      * startService, not startForegroundService: the app is on screen when a player
      * hosts or joins, and the other call crashes the app if the service is stopped
@@ -1360,14 +1490,22 @@ class BluetoothModule : Module() {
   private var parts: Parts? = null
   private val lastRun = AtomicInteger(0)
 
+  /** Somebody wants the service, whether or not it could start. */
+  @Volatile
+  private var keeping = false
+
   private val stateReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
       logLine("adapter state=$state")
-      if (state != BluetoothAdapter.STATE_TURNING_OFF && state != BluetoothAdapter.STATE_OFF) return
-      // Do not wait for each socket to notice.
-      parts?.links?.cutAll("bluetooth off")
-      parts?.neighbourhood?.bluetoothOff()
+      when (state) {
+        BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+          // Do not wait for each socket to notice.
+          parts?.links?.cutAll("bluetooth off")
+          parts?.neighbourhood?.bluetoothOff()
+        }
+        BluetoothAdapter.STATE_ON -> parts?.neighbourhood?.bluetoothOn()
+      }
     }
   }
 
@@ -1393,6 +1531,8 @@ class BluetoothModule : Module() {
 
     OnActivityEntersForeground {
       parts?.visibility?.onResume()
+      // It may have been refused: the player hosted and pressed Home at once.
+      if (keeping && !LinkService.running) parts?.context?.let(LinkService::start)
     }
 
     OnActivityEntersBackground {
@@ -1446,6 +1586,7 @@ class BluetoothModule : Module() {
 
     /** On from the first link a player wants until the last one is given up, also between two dials. */
     Function("keepAlive") { on: Boolean ->
+      keeping = on
       parts?.context?.let { if (on) LinkService.start(it) else LinkService.stop(it) } ?: Unit
     }
   }
@@ -1465,6 +1606,8 @@ class BluetoothModule : Module() {
 
 The adapter. All promises about silence are kept here, because everything it says is said on the room's own thread: once `open()`, `dispose()` or a stop has returned, there is nothing left that could still call back.
 
+All of it runs in a timer's callback, and no error may leave that. In a debug build Worklets catches it. In a release build it does not (`WorkletRuntime.cpp`: the `catch` is inside `#ifndef NDEBUG`), and the app would end. So every question is guarded, and the error goes to `ShellHost.report`.
+
 ```ts
 import type { Nearby, NearbyError, NearbyErrorKind, PeerConnector } from '../Nearby';
 import { err, OK_VOID, type Result } from '../result';
@@ -1477,7 +1620,11 @@ import type { Transport, TransportError, TransportState, Unsubscribe } from '../
  */
 export type BluetoothFunctions = {
   localName(): string | null;
-  /** Returns a NearbyErrorKind, or null when the advert is on the air. */
+  /**
+   * Returns a NearbyErrorKind, or null when the advert is on the air. Either way it
+   * is wanted from now on: whenever Bluetooth goes on, it goes on the air by itself,
+   * until stopAdvertising().
+   */
   advertise(advert: Uint8Array, nickname: string): string | null;
   stopAdvertising(): void;
   /** These three return the number of the run, under which its events come. */
@@ -1551,19 +1698,29 @@ class Poller {
   /** Bound once, so that polling allocates nothing of ours. */
   private readonly fire = () => {
     this.waiting = false;
+    // Nothing may get out of here. This is a timer's callback on the worker, and in a
+    // release build Worklets lets an error in one end the app. One by one, so that an
+    // error in one link costs no other its bytes.
     try {
       this.fetchEvents();
-      // Backwards: links may leave the list meanwhile.
-      for (let i = this.links.length - 1; i >= 0; i--) this.links[i]?.poll();
-    } finally {
-      // Also after a listener has thrown: a link nobody asks about any more is dead.
-      this.schedule();
+    } catch (e) {
+      this.onError(e);
     }
+    // Backwards: links may leave the list meanwhile.
+    for (let i = this.links.length - 1; i >= 0; i--) {
+      try {
+        this.links[i]?.poll();
+      } catch (e) {
+        this.onError(e);
+      }
+    }
+    this.schedule();
   };
 
   constructor(
     private readonly bt: BluetoothFunctions,
-    private readonly timer: PollTimer
+    private readonly timer: PollTimer,
+    private readonly onError: (e: unknown) => void
   ) {}
 
   addLink(link: BluetoothTransport): void {
@@ -1745,9 +1902,15 @@ class BluetoothTransport implements Transport {
   }
 }
 
-/** The real radio behind Nearby. Runs on the worker or on the JS thread, whichever made it. */
-export function createBluetoothNearby(bt: BluetoothFunctions, timer: PollTimer): Nearby {
-  const poller = new Poller(bt, timer);
+/**
+ * The real radio behind Nearby. Runs on the worker or on the JS thread, whichever made it.
+ *
+ * `onError` gets whatever a callback, or the native module, throws while we ask for
+ * news. The same error may come with every question, up to 250 times a second, so it
+ * has to sort out repetitions before it logs or crosses threads. It must not throw.
+ */
+export function createBluetoothNearby(bt: BluetoothFunctions, timer: PollTimer, onError: (e: unknown) => void): Nearby {
+  const poller = new Poller(bt, timer, onError);
   let connectors = 0;
 
   const connector = (begin: () => number): PeerConnector => {
@@ -1892,7 +2055,7 @@ export function readPhone(): Phone | null {
 ```diff
 --- a/ui/shell/world.ts
 +++ b/ui/shell/world.ts
-@@ -1,15 +1,27 @@
+@@ -1,15 +1,31 @@
 +import { createBluetoothNearby, type BluetoothFunctions } from '../../transport/bluetooth/BluetoothNearby';
 +import { realTimer } from '../demo/realTimer';
  import type { ShellWorld } from './shellTypes';
@@ -1915,11 +2078,15 @@ export function readPhone(): Phone | null {
 +/** What only the JS thread can look up (phone.ts), and the thread the room runs on needs. */
 +export type Phone = { readonly bluetooth: BluetoothFunctions; readonly clientId: number };
 +
-+/** Runs on the worker, so it must not load React Native or Expo. Without a phone the friend is simulated. */
-+export function createWorld(seed: number, phone: Phone | null): ShellWorld {
++/**
++ * Runs on the worker, so it must not load React Native or Expo. Without a phone the
++ * friend is simulated. `onError` gets what goes wrong in the real radio's own timer,
++ * where no ShellHost is around to catch it.
++ */
++export function createWorld(seed: number, phone: Phone | null, onError: (e: unknown) => void): ShellWorld {
 +  if (phone === null) return createSimulatedWorld(seed, 'typical');
 +  return {
-+    nearby: createBluetoothNearby(phone.bluetooth, realTimer),
++    nearby: createBluetoothNearby(phone.bluetooth, realTimer, onError),
 +    timer: realTimer,
 +    // The seed comes from the JS thread, in case Math.random starts the same on every worker.
 +    entropy: () => (Math.floor(Math.random() * 0x100000000) ^ seed) >>> 0,
@@ -1935,6 +2102,97 @@ In step 4, and not before:
 ```
 -export const SIMULATED: boolean = true;
 +export const SIMULATED: boolean = false;
+```
+
+#### `ui/shell/shellHost.ts`
+
+Three small changes. None needs a change to `Nearby`.
+
+- `report` is public, so that errors from the adapter's timer end up in the same `BTGAME_ERROR` log. It writes each error once per game and at most 20, before anything crosses a thread. An error that comes 250 times a second is one line.
+- A game that could not start takes its advert back.
+- While the phone counts as visible and no friend is there, it asks once a second whether Bluetooth is still on: `localName()` is null when it is off. If so, "Make visible" is offered again. Android's dialog also switches Bluetooth on.
+
+Two limits. Bluetooth that is off for less than a second may go unnoticed, and the screen then says "visible" for up to 5 minutes too long. And that a restart ends the visibility is an assumption: step 20 shows it. To get rid of both, `Nearby` would need a callback such as `onVisibilityLost`. The module hears of every restart already and could call it. (Android's `ACTION_SCAN_MODE_CHANGED` would tell the visibility itself, but needs `BLUETOOTH_SCAN`, which a host is not asked for.) That is a change of the interface, so it is left for you to decide after step 20.
+
+```diff
+--- a/ui/shell/shellHost.ts
++++ b/ui/shell/shellHost.ts
+@@ -15,6 +15,8 @@ import type { ShellCommand, ShellPorts, ShellView, ShellWorld } from './shellTyp
+ 
+ /** A host that has not been heard for this long leaves the list. */
+ export const HOST_GONE_MS = 5000;
++/** How often a phone that can be found, and has no friend right now, looks whether Bluetooth is still on. */
++export const BLUETOOTH_CHECK_MS = 1000;
+ /** Most errors logged per game. Each is logged once, but one whose text changes must not flood the log either. */
+ const MAX_ERRORS = 20;
+ 
+@@ -64,6 +66,7 @@ export class ShellHost {
+   private advertising = false;
+   private visible: ShellView['visible'] = 'no';
+   private visibleUntil = 0;
++  private bluetoothCheckAt = 0;
+   /** Number of the latest request to be visible. The answer to an older one is ignored. */
+   private asked = 0;
+ 
+@@ -206,7 +209,10 @@ export class ShellHost {
+     const ticket = { code: newJoinCode(entropy), nameHash: hashName(name) };
+     const ad = { advert: encodeAdvert(ticket), nickname: cutNickname(this.nickname) };
+     const r = nearby.advertise(ad);
+-    if (!r.ok) return this.fail(r.error.kind);
++    if (!r.ok) {
++      nearby.stopAdvertising(); // the real one would try again once Bluetooth is on
++      return this.fail(r.error.kind);
++    }
+     this.advertising = true;
+     this.ad = ad;
+     this.ticket = ticket;
+@@ -433,13 +439,30 @@ export class ShellHost {
+     if (this.ad === null) return;
+     // Also while the friend is missing: if its app restarted, it no longer knows our address.
+     this.setAdvertising(stage === 'connecting' || link === 'reconnecting' || link === 'gave_up');
+-    if (this.visible === 'yes' && this.world.timer.now() >= this.visibleUntil) this.visible = 'no';
++    this.followVisible(stage === 'connecting' || link !== 'ok');
++  }
++
++  /**
++   * Bluetooth going off probably ends the time in which others can find the phone,
++   * and Nearby does not tell. But the phone has no name then. An offer to become
++   * visible again that was not needed does less harm than a wait for nobody.
++   */
++  private followVisible(alone: boolean): void {
++    if (this.visible !== 'yes') return;
++    const now = this.world.timer.now();
++    // Not while the friend is there: it is a question to Android, on the thread that sends.
++    if (alone && now >= this.bluetoothCheckAt) {
++      this.bluetoothCheckAt = now + BLUETOOTH_CHECK_MS;
++      if (this.world.nearby.localName() === null) this.visibleUntil = now;
++    }
++    if (now >= this.visibleUntil) this.visible = 'no';
+   }
+ 
+   private setAdvertising(on: boolean): void {
+     if (on === this.advertising) return;
+     this.advertising = on;
+-    // An error does not matter here: a friend who still has its room dials without the advert.
++    // An error does not matter here: a friend who still has its room dials without the
++    // advert, and once Bluetooth is on the advert comes by itself.
+     if (on) this.world.nearby.advertise(this.ad!);
+     else this.world.nearby.stopAdvertising();
+   }
+@@ -535,8 +558,11 @@ export class ShellHost {
+     return this.match?.kind === 'realtime' ? this.match.ctl.stats() : { rollbacks: 0, tick: this.loop.tick() };
+   }
+ 
+-  /** Once per error: the kind that comes back on every tick must not fill the log. */
+-  private report(e: unknown): void {
++  /**
++   * Once per error: the kind that comes back on every tick must not fill the log.
++   * Public for the real radio, which calls back from a timer of its own.
++   */
++  report(e: unknown): void {
+     const text = String(e).replace(/\s+/g, ' ');
+     if (this.errors.has(text) || this.errors.size >= MAX_ERRORS) return;
+     this.errors.add(text);
 ```
 
 #### `ui/worker/shellClient.ts`
@@ -1989,7 +2247,7 @@ In step 4, and not before:
 -function runOnJs(seed: number, frame: Slot, finger: Slot, onView: ShellEvents['onView']): Shell {
 -  const host = new ShellHost(createWorld(seed), {
 +function runOnJs(seed: number, phone: Phone | null, frame: Slot, finger: Slot, onView: ShellEvents['onView']): Shell {
-+  const host = new ShellHost(createWorld(seed, phone), {
++  const host: ShellHost = new ShellHost(createWorld(seed, phone, (e) => host.report(e)), {
      now: () => performance.now(),
      readFinger: () => finger.getDirty(),
      showFrame: (code) => frame.setDirty(code),
@@ -2009,7 +2267,7 @@ In step 4, and not before:
  
  /**
   * Runs on the worker. Modules are loaded once per runtime, so this `host` is
-@@ -12,9 +12,9 @@ let stop: (() => void) | null = null;
+@@ -12,10 +12,11 @@ let stop: (() => void) | null = null;
  let host: ShellHost | null = null;
  
  /** Start the shell, ending the one before it. */
@@ -2017,10 +2275,13 @@ In step 4, and not before:
 +export function startShellMatch(seed: number, phone: Phone | null, ports: Omit<ShellPorts, 'now'>): void {
    stopShell();
 -  host = new ShellHost(createWorld(seed), { ...ports, now: () => performance.now() });
-+  host = new ShellHost(createWorld(seed, phone), { ...ports, now: () => performance.now() });
-   stop = runPongLoop(host, realTimer);
+-  stop = runPongLoop(host, realTimer);
++  const h: ShellHost = new ShellHost(createWorld(seed, phone, (e) => h.report(e)), { ...ports, now: () => performance.now() });
++  host = h;
++  stop = runPongLoop(h, realTimer);
  }
  
+ export function sendCommand(c: ShellCommand): void {
 ```
 
 #### `docs/wire-format.md`
@@ -2096,6 +2357,8 @@ export class FakeBluetooth implements BluetoothFunctions {
   readonly stopped: number[] = [];
   /** What the next questions are answered with. */
   visibleMs = 300_000;
+  private on = true;
+  /** Wanted, so it is still here after Bluetooth was off. */
   private ad: string | null = null;
   private waiting: Link | null = null;
   private lastId = 0;
@@ -2108,7 +2371,13 @@ export class FakeBluetooth implements BluetoothFunctions {
     private readonly address: string
   ) {}
 
-  /** Bluetooth goes off, or the friend is out of range. */
+  /** The player switches Bluetooth. Links and the advert follow; a scan or a sweep that is running does not. */
+  power(on: boolean): void {
+    this.on = on;
+    if (!on) this.cutAll();
+  }
+
+  /** All links break, for example because the friend is out of range. */
   cutAll(): void {
     for (const link of this.links.values()) this.end(link);
   }
@@ -2117,13 +2386,18 @@ export class FakeBluetooth implements BluetoothFunctions {
     this.events.push(event);
   }
 
-  localName(): string {
-    return this.name;
+  localName(): string | null {
+    return this.on ? this.name : null;
+  }
+
+  /** What others hear of us. */
+  onAir(): string | null {
+    return this.on ? this.ad : null;
   }
 
   advertise(advert: Uint8Array, nickname: string): string | null {
     this.ad = `${Array.from(advert, (b) => b.toString(16).padStart(2, '0')).join('')} ${nickname}`;
-    return null;
+    return this.on ? null : 'bluetooth_off';
   }
 
   stopAdvertising(): void {
@@ -2134,7 +2408,7 @@ export class FakeBluetooth implements BluetoothFunctions {
     const run = ++this.lastId;
     const look = () => {
       if (this.stopped.includes(run)) return;
-      for (const p of this.air.phones) if (p !== this && p.ad !== null) this.push(`${run} ad ${p.ad}`);
+      for (const p of this.air.phones) if (p !== this && p.onAir() !== null) this.push(`${run} ad ${p.onAir()}`);
       this.air.sched.after(ADVERT_MS, look);
     };
     look();
@@ -2179,6 +2453,7 @@ export class FakeBluetooth implements BluetoothFunctions {
   listen(): number {
     const { id, link } = this.newLink();
     this.waiting = link;
+    if (!this.on) this.end(link);
     return id;
   }
 
@@ -2249,12 +2524,17 @@ import { VirtualScheduler } from '../fake/scheduler';
 import type { ClassicDevice, NearbyError, PeerConnector, RawAd } from '../Nearby';
 import type { Transport } from '../Transport';
 
-function setup(seed = 1) {
+/** Unless a test expects errors, one must fail it. */
+const FAIL = (e: unknown) => {
+  throw e;
+};
+
+function setup(seed = 1, onError: (e: unknown) => void = FAIL) {
   const sched = new VirtualScheduler();
   const air = new FakeBluetoothAir(sched, seed);
   const phone = (name: string, address: string) => {
     const bt = air.phone(name, address);
-    return { bt, nearby: createBluetoothNearby(bt, sched) };
+    return { bt, nearby: createBluetoothNearby(bt, sched, onError) };
   };
   return { sched, host: phone("Ayşe's phone", '00:00:00:00:00:0A'), guest: phone('Ali', '00:00:00:00:00:0B') };
 }
@@ -2277,8 +2557,8 @@ function open(c: PeerConnector) {
 }
 
 /** Both sides connected. */
-function connected(seed?: number) {
-  const s = setup(seed);
+function connected(seed?: number, onError?: (e: unknown) => void) {
+  const s = setup(seed, onError);
   const hostSide = s.host.nearby.listen();
   const guestSide = s.guest.nearby.dial('00:00:00:00:00:0A');
   const h = open(hostSide);
@@ -2466,16 +2746,41 @@ describe('links', () => {
     expect(sched.pending()).toBe(0);
   });
 
-  it('goes on after a listener has thrown', () => {
-    const { sched, h, g } = connected();
+  // In a release build an error that leaves the timer's callback ends the app.
+  it('lets no error out of its timer, reports it, and goes on', () => {
+    const errors: unknown[] = [];
+    const { sched, h, g } = connected(1, (e) => errors.push(e));
+    const boom = new Error('listener');
     h.t.onReceive((chunk) => {
-      if (chunk[0] === 1) throw new Error('listener');
+      if (chunk[0] === 1) throw boom;
     });
     g.t.send(Uint8Array.of(1));
-    expect(() => sched.advanceBy(100)).toThrow('listener');
+    expect(() => sched.advanceBy(100)).not.toThrow();
+    expect(errors).toEqual([boom]);
     g.t.send(Uint8Array.of(2));
     sched.advanceBy(100);
     expect(h.bytes).toEqual([1, 2]);
+    expect(errors).toEqual([boom]);
+  });
+
+  it('still asks about the other links after an error in one', () => {
+    const errors: unknown[] = [];
+    const { sched, guest } = setup(1, (e) => errors.push(e));
+    const ends: number[] = [];
+    for (const no of [1, 2, 3]) {
+      const t = guest.nearby.dial('nobody').open();
+      t.onStateChange((s) => {
+        if (s !== 'disconnected') return;
+        ends.push(sched.now());
+        throw new Error(`listener ${no}`);
+      });
+      t.connect();
+    }
+    expect(() => sched.advanceBy(1000)).not.toThrow();
+    expect(errors.length).toBe(3);
+    expect(new Set(ends).size).toBe(1); // all in the same round of questions
+    expect(ends.length).toBe(3);
+    expect(sched.pending()).toBe(0);
   });
 });
 
@@ -2510,6 +2815,66 @@ describe('finding each other', () => {
     );
     sched.advanceBy(1000);
     expect(ads).toBe(0);
+  });
+
+  it('lets no error of a scan or of an answer out of its timer, and goes on', () => {
+    const errors: unknown[] = [];
+    const { sched, host, guest } = setup(1, (e) => errors.push(e));
+    host.nearby.advertise({ advert: Uint8Array.of(1), nickname: '' });
+    let ads = 0;
+    guest.nearby.scan(
+      () => {
+        if (++ads === 1) throw new Error('ad');
+      },
+      () => {}
+    );
+    guest.nearby.makeVisible(() => {
+      throw new Error('answer');
+    });
+    expect(() => sched.advanceBy(1000)).not.toThrow();
+    expect(errors).toEqual([new Error('ad'), new Error('answer')]);
+    expect(ads).toBeGreaterThan(5);
+  });
+
+  it('is on the air again by itself after Bluetooth was off, also if it was off from the start', () => {
+    const { sched, host, guest } = setup();
+    const heard: string[] = [];
+    guest.nearby.scan(
+      (ad) => heard.push(ad.nickname),
+      () => {}
+    );
+    const hears = (nickname: string) => {
+      sched.advanceBy(200); // what was on its way
+      heard.length = 0;
+      sched.advanceBy(300);
+      return heard.includes(nickname);
+    };
+    host.nearby.advertise({ advert: Uint8Array.of(1), nickname: 'A' });
+    host.bt.power(false);
+    expect(host.nearby.localName()).toBe(null);
+    expect(hears('A')).toBe(false);
+    host.bt.power(true);
+    expect(hears('A')).toBe(true);
+    host.bt.power(false);
+    host.nearby.stopAdvertising();
+    host.bt.power(true);
+    expect(hears('A')).toBe(false);
+    host.bt.power(false);
+    expect(host.nearby.advertise({ advert: Uint8Array.of(1), nickname: 'B' })).toEqual({
+      ok: false,
+      error: { kind: 'bluetooth_off' },
+    });
+    host.bt.power(true);
+    expect(hears('B')).toBe(true);
+  });
+
+  it('reports a listener at once when Bluetooth is off', () => {
+    const { sched, host } = setup();
+    host.bt.power(false);
+    const { t, heard } = open(host.nearby.listen());
+    t.connect();
+    sched.advanceBy(100);
+    expect(heard).toEqual(['connecting', 'disconnected connect_failed']);
   });
 
   it('reports devices and then the end of the sweep, once', () => {
@@ -2612,10 +2977,10 @@ function twoPhones(seed: number) {
   const air = new FakeBluetoothAir(sched, seed);
   const app = (bt: FakeBluetooth, clientId: number) => {
     const rng = new Xorshift32(deriveSeed(seed, clientId));
-    const phone = { bt, view: null as unknown as ShellView, shell: null as unknown as ShellHost };
+    const phone = { bt, view: null as unknown as ShellView, shell: null as unknown as ShellHost, log: [] as string[] };
     phone.shell = new ShellHost(
       {
-        nearby: createBluetoothNearby(bt, sched),
+        nearby: createBluetoothNearby(bt, sched, (e) => phone.shell.report(e)),
         timer: sched,
         entropy: () => rng.nextU32(),
         clientId,
@@ -2629,7 +2994,7 @@ function twoPhones(seed: number) {
         onView: (v) => {
           phone.view = v;
         },
-        onLog: () => {},
+        onLog: (line) => phone.log.push(line),
       }
     );
     return phone;
@@ -2671,6 +3036,73 @@ it('the whole app finds, joins, plays, reconnects and leaves over the Bluetooth 
     until('nothing is kept running', () => !host.bt.kept && !guest.bt.kept);
   }
 });
+
+it('a host that waits is offered to become visible when Bluetooth was off, and is found again', () => {
+  const { sched, host, guest, until } = twoPhones(1);
+  host.shell.send({ type: 'host' });
+  until('the host can be found', () => host.view.visible === 'yes');
+
+  for (let restart = 0; restart < 2; restart++) {
+    host.bt.power(false);
+    until('the player is told', () => host.view.visible === 'no');
+    expect(host.view.mode).toBe('hosting');
+    host.bt.power(true);
+  }
+  sched.advanceBy(3000);
+  expect(host.view.visible).toBe('no');
+  host.shell.send({ type: 'make_visible' });
+  until('the host can be found again', () => host.view.visible === 'yes');
+
+  guest.shell.send({ type: 'scan' });
+  until('the game is listed', () => guest.view.hosts.length === 1);
+  expect(guest.view.hosts[0]!.ticket).toEqual(host.view.ticket);
+  guest.shell.send({ type: 'join', ticket: guest.view.hosts[0]!.ticket });
+  until('both are in the lobby', () => host.view.room?.stage === 'lobby' && guest.view.room?.stage === 'lobby');
+});
+
+it('a game that was given up, or could not start, while Bluetooth was off does not come back with it', () => {
+  const { sched, host, guest } = twoPhones(1);
+  host.shell.send({ type: 'host' });
+  sched.advanceBy(100);
+  host.bt.power(false);
+  host.shell.send({ type: 'stop' });
+  host.bt.power(true);
+  expect(host.bt.onAir()).toBe(null);
+
+  // Off between the question for the name and the advert.
+  const { localName } = host.bt;
+  host.bt.localName = () => 'name';
+  host.bt.power(false);
+  host.shell.send({ type: 'host' });
+  expect(host.view.problem).toBe('bluetooth_off');
+  host.bt.localName = localName;
+  host.bt.power(true);
+  expect(host.bt.onAir()).toBe(null);
+  guest.shell.send({ type: 'scan' });
+  sched.advanceBy(2000);
+  expect(guest.view.hosts).toEqual([]);
+});
+
+it('an error that comes with every packet is logged once, and the app goes on', () => {
+  const { sched, host, guest, until } = twoPhones(1);
+  host.shell.send({ type: 'host' });
+  guest.shell.send({ type: 'scan' });
+  until('the game is listed', () => guest.view.hosts.length === 1);
+  guest.shell.send({ type: 'join', ticket: guest.view.hosts[0]!.ticket });
+  until('the guest is in the lobby', () => guest.view.room?.stage === 'lobby');
+
+  let thrown = 0;
+  const { linkRead } = guest.bt;
+  guest.bt.linkRead = () => {
+    thrown++;
+    throw new Error('no bytes here');
+  };
+  sched.advanceBy(2500);
+  expect(thrown).toBeGreaterThan(100);
+  expect(guest.log.filter((line) => line.startsWith('BTGAME_ERROR'))).toEqual(['BTGAME_ERROR Error: no bytes here']);
+  guest.bt.linkRead = linkRead;
+  until('the link is good again', () => guest.view.room?.link === 'ok' && host.view.room?.link === 'ok');
+});
 ```
 
 ## Part C: threads
@@ -2684,7 +3116,8 @@ it('the whole app finds, joins, plays, reconnects and leaves over the Bluetooth 
 | Adverts, scan results, broadcasts, the dialog's answer | Android's main thread. They only put an event into `Events` |
 | Dialling, waiting for a caller, then reading | one thread per link, `bt-link-N` |
 | Writing | one thread per link, `bt-write-N` |
-| Time limits of dials, closing sockets | `bt-timer`, `bt-close` |
+| Time limits of dials | `bt-timer` |
+| Closing sockets | one thread per link, `bt-close-N` |
 
 Nothing native ever calls into JavaScript. Kotlin leaves its news in `Events` and in the buffer of each link. The adapter fetches both with a timer on the room's own thread. It asks every 4 ms while a link is up, every 50 ms while it only waits, and not at all when nobody waits for anything.
 
@@ -2696,14 +3129,15 @@ Read from the sources in `node_modules`:
 
 - **An Expo module is not reachable by name on the worker.** `expo.modules` is only installed on the JS runtime and on the UI worklet runtime (expo-modules-core 58.2.1, `WorkletRuntimeInstaller.cpp`).
 - **Its synchronous functions are.** Each one is a JSI host function (`MethodMetadata::toSyncFunction`). Worklets 0.13.3 hands a host function to another runtime as the same C++ function (`JSIWorkletsModuleProxy.cpp`, `SerializableHostFunction.cpp`). The path for numbers, strings, booleans and byte arrays uses only the runtime it is called on. The worker's thread is attached to Java with the app's class loader (`AsyncQueueImpl.cpp`), so the call into Kotlin finds its classes.
+- **An exception from Kotlin loses its text there.** Expo wraps it in `ExpoModulesCore_CodedError`, a global that exists on the JS runtime only (`Exceptions.cpp`, `makeCodedError`). On the worker that fails by itself, and the log shows `Value is undefined, expected an Object` instead of the reason. To see the reason, repeat the step on the JS thread. The functions catch what Android is documented to throw, and answer with a value.
 - **Expo's events, promises and callbacks do not work there.** They need the module registry of a runtime Expo has set up. Hence the asking instead of calling back.
 - **Nitro** (0.37.2) objects can be moved to a worklet runtime and called there. Its callbacks need a dispatcher in that runtime, and Nitro installs one on the UI thread only. So it would have to ask as well. It would also need its code generator, a new dependency, or C++ written by hand.
 - **A plain JSI binding** can push. Worklets offers `WorkletRuntime::schedule` to C++. That means CMake, C++ and JNI in this project, and one class of crash more: a push into a runtime that a reload has just ended. It is the next step if the numbers of checklist step 13 ask for it. The adapter would keep its interface, and only `Poller` would go.
 
-Guesses, to be settled by checklist step 1:
+Guesses:
 
-- that all of this holds together in the running app. No single step was tried;
-- that 250 short wake-ups a second do not disturb the tick loop.
+- That all of this holds together in the running app. No single step was tried. Checklist step 1 settles it for plain calls, step 2 for the two that carry bytes.
+- That 250 short wake-ups a second do not disturb the tick loop. That takes a link, so step 13 settles it.
 
 ### The fallback: the JS thread
 
@@ -2730,15 +3164,16 @@ All code was taken out of this document for the check, so it is the same code.
 | Android lint on the module | same build | no errors, 1 warning: `BLUETOOTH_ADVERTISE` is newer than Android 7. It is only a string there, and only checked from Android 12 on. |
 | The merged manifest | same build, with an empty app | as in the file above, no location permission |
 | Finding the module through `searchPaths` | Expo's autolinking on a copy of `package.json` | finds it, and all others as before |
-| `Buffers.kt`, `Link.kt`, `Advert.kt`, `Events.kt` | a small JVM program, without Android: 35 checks. One write in flight, 200,000 bytes in random pieces, a dial that hangs, one that succeeds too late, a close that hangs, the last bytes before the end, nicknames and name hashes | all pass |
-| All TypeScript | copied into a copy of the project: `tsc`, `eslint`, the whole test suite, with `SIMULATED` true and false | `tsc` and `eslint` clean; 60 test files with 948 tests pass, both ways; `npm run test:coverage` stays at its 100 % |
+| `Buffers.kt`, `Link.kt`, `Advert.kt`, `Events.kt`, `AdvertKeeper.kt` | a small JVM program, without Android: 51 checks. One write in flight, 200,000 bytes in random pieces, a dial that hangs, one that succeeds too late, a close that hangs and the links after it, the last bytes before the end, 300 writes that fail while the last bytes arrive, nicknames and name hashes. The advert through restarts of Bluetooth: in the middle of a start, two in a row, stopped while off, and 300 random rounds on two threads | all pass |
+| All TypeScript | copied into a copy of the project: `tsc`, `eslint`, the whole test suite, with `SIMULATED` true and false | `tsc` and `eslint` clean; 60 test files with 955 tests pass, both ways; `npm run test:coverage` stays at its 100 % |
 | What Babel makes of `shellClient.ts` | `workletImports.test.ts`, and a look at the output | the worker gets `phone` handed over and copies no function |
+| That the tests notice the errors they are for | the guard, the log filter, the Bluetooth question and the taking back of the advert removed, one at a time | a test fails each time |
 
 Not checked:
 
 - The module inside this project's own build. In the check, Java 17 had to be set by hand. Here, React Native's plugin sets it for every module.
 - The files at their final paths. For the check they lay in other folders, because the hook also guards names. The distance from `build.gradle` to `constants.kt` was the same.
-- Anything on a phone or an emulator: that the module loads, that the worker can call it, permissions, the dialog, the service, and everything about the radio.
+- Anything on a phone or an emulator: that the module loads, that the worker can call it, permissions, the dialog, the service and its second try, and everything about the radio. In the checks, Bluetooth going off and on is a switch in a test.
 - Whether Bluetooth's broadcasts reach the receiver on every Android version. Android's documentation says that only an exported receiver hears them, so ours is one. The manifest of Android 16 lists all the actions used here as protected, so no other app can send them.
 
 Sources for what Android promises: the SDK sources of Android 16 (`BluetoothSocket`, `BluetoothAdapter`, `BluetoothLeAdvertiser`, `ScanRecord`), [Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions), [connecting devices](https://developer.android.com/develop/connectivity/bluetooth/connect-bluetooth-devices), [broadcasts](https://developer.android.com/develop/background-work/background-tasks/broadcasts), [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types), and on [foreground services and a sleeping CPU](https://android-developers.googleblog.com/2026/03/battery-technical-quality-enforcement.html).
@@ -2757,8 +3192,8 @@ The module writes lines that begin with `BTGAME_BT`, and only when something cha
 
 | | Do | Must happen | Look at | If not |
 |---|---|---|---|---|
-| 1 | Fresh install, `SIMULATED` false. H: host a game, allow everything. | The lobby waits. Android asks only for "nearby devices", never for location. | `advert on`, `listening`, `service on`, `visible ms=300000` | Red screen at the start or `BTGAME_ERROR` on "host": the worker cannot call the module. Switch to the JS thread (part C) and repeat. If it works there, the worker is the problem: stop and report. `advert failed code=…`: go on with the QR code and note the phone. |
-| 2 | G: join, choose H's game. | H is in the list within seconds, with its nickname. Both reach the lobby, without a pairing dialog. | G: `discovery over named=…`, then `link=N connected ms=…`. H: `link=N connected`. | H not in the list: use the QR code, see step 5. `why="dial limit"` or an `IOException` right after the discovery: the address does not open the link. Note both phones, stop and report. |
+| 1 | Fresh install, `SIMULATED` false. H: host a game, allow everything. | The lobby waits. Android asks only for "nearby devices", never for location. | `advert on`, `listening`, `service on`, `visible ms=300000` | Red screen at the start or `BTGAME_ERROR` on "host": the worker cannot call the module. The text may say nothing useful, such as `Value is undefined, expected an Object` (part C). Switch to the JS thread (part C) and repeat. If it works there, the worker is the problem: stop and report. `advert failed code=…`: go on with the QR code and note the phone. |
+| 2 | G: join, choose H's game. | H is in the list within seconds, with its nickname. Both reach the lobby, without a pairing dialog. | G: `discovery over named=…`, then `link=N connected ms=…`. H: `link=N connected`. | H not in the list: use the QR code, see step 5. `why="dial limit"` or an `IOException` right after the discovery: the address does not open the link. Note both phones, stop and report. **`connected` on both phones, but no lobby:** not the radio. `linkRead` and `linkSend` run here for the first time, and they are the only functions that carry bytes. Look for `BTGAME_ERROR`, then switch to the JS thread (part C) and repeat. If it works there, the worker is the problem: stop and report. |
 | 3 | As step 2, but give H a new Bluetooth name first, with `ş`, `ğ` or an emoji. Repeat at once with yet another name. | G finds H both times. | G: `discovery over named=… nameless=…` | "Not found" with `named` above 0: G may still know the old name. Compare the name G's Bluetooth settings show for H. Wait a minute and try again. "Not found" with `nameless` above 0: the name did not come in time. |
 | 4 | In the lobby, wait until more than 5 minutes have passed since `visible ms=300000`. Then switch Bluetooth on G off and on. | "Hold on…" or "Reconnecting", then the lobby again. H does not have to become visible again. | G: `link=N connected` with a new number | H cannot be dialled once it is no longer visible. Then every reconnect after 5 minutes fails. Stop and report. |
 
@@ -2776,10 +3211,10 @@ The module writes lines that begin with `BTGAME_BT`, and only when something cha
 | | Do | Must happen | Look at | If not |
 |---|---|---|---|---|
 | 9 | In a match, switch the screen of H off for 60 s, then on again. The same with G, then with both. On battery, without the cable: the cable keeps a phone awake. Read the log afterwards. | The link is never lost. | No `link=N ended`, and one `BTGAME_METRIC` line for every second, on both phones | Gaps in the lines: the CPU slept. Is there `service on`, or `service failed why=…`? With `service on` and gaps, the phone's maker restricts background apps: look at the app's battery settings, and note the phone. |
-| 10 | In a match, carry G away until the game says "Reconnecting" (5 s of silence), then come back. Three times. | Both notice. After the return the match goes on. | How fast a dead socket is noticed: from the last steady `BTGAME_METRIC` line to `link=N ended`, and its `why`. On H, how long until it listens again: from `ended` to the next `listening`. On G: from the return to `connected`. | `why="closed here"` means that Android said nothing and the session gave up after 3 s of silence. That is good enough. An `IOException` means that Android was faster. Later than 3 s: report it. H must be `listening` within about 1 s after `ended`. Longer, or `close_slow`: closing hangs on this phone. Note the time. |
+| 10 | In a match, carry G away until the game says "Reconnecting" (5 s of silence), then come back. Three times. | Both notice. After the return the match goes on. | How fast a dead socket is noticed: from the last steady `BTGAME_METRIC` line to `link=N ended`, and its `why`. On H, how long until it listens again: from `ended` to the next `listening`. On G: from the return to `connected`. | `why="closed here"` means that Android said nothing and the session gave up after 3 s of silence. That is good enough. An `IOException` means that Android was faster. Later than 3 s: report it. H must be `listening` within about 1 s after `ended`, or 2 s with `close_slow`. `close_slow` means that a close took longer than 1 s, and that the new link no longer waits for it. If a `listening` that follows it ends with an `IOException`, the old socket still holds the channel. Note the phone and the times. |
 | 11 | In a match, swipe the app away on G. Repeat with `adb -s <serial> shell am force-stop com.btgames.app`. Then both on H. | The other phone says "Reconnecting", and "Couldn't reconnect" after 30 s. The app starts afresh when opened. A swiped G can join H's game again while H still waits. If H has not been visible for 5 minutes, it has to press "Make visible" first. | Other phone: `link=N ended`. Swiped phone: `swiped away`. | No `swiped away` line: the service was not running, see step 9. If the app goes on in the background, end it by hand and report. |
 | 12 | In a match, switch Bluetooth off on H, wait 5 s, switch it on. Then the same on G. | The phone notices at once, the other one within 3 s. After switching on, the match goes on by itself, if that is within 30 s. | `adapter state=13`, `link=N ended why="bluetooth off"`. After `adapter state=12`: `listening` on H, `connected` on G. | H does not listen again: `link=N ended` lines should repeat about once a second while Bluetooth is off, and stop with `listening`. Send the log. |
-| 13 | Play Pong for 5 minutes, 1 m apart. Again from 8 m, with a wall between. | The numbers are steady. They may rise with distance, but must come down again when the phones are close. | `npm run bench`: `rtt_p50`, `rtt_p95`, `rtt_p99`, `queue`, `rollbacks`. Compare with the simulated profiles in `CLAUDE.md`. | `rtt_p50` climbs and stays high while `queue=0`: frames pile up in Android's buffers, below everything we control. Report the lines and change no buffer size. High p99 only: run it again on the JS thread and compare, before thinking about C++. |
+| 13 | Play Pong for 5 minutes, 1 m apart. Again from 8 m, with a wall between. | The numbers are steady. They may rise with distance, but must come down again when the phones are close. | `npm run bench`: `rtt_p50`, `rtt_p95`, `rtt_p99`, `queue`, `rollbacks`. Compare with the simulated profiles in `CLAUDE.md`. | `rtt_p50` climbs and stays high while `queue=0`: frames pile up in Android's buffers, below everything we control. Report the lines and change no buffer size. High p99 only: run it again on the JS thread and compare, before thinking about C++. If p99 or `rollbacks` are clearly worse on the worker, the 4 ms questions may be disturbing the tick loop. `TickLoop.skipped` counts the ticks it missed, but nothing logs it: write `loop.skipped` to the log once a second for that run. It should hardly grow. |
 | 14 | Leave a match on G, then on H. Then let a guest with an app of another protocol version join. | The other phone says "Your friend left", or names the different versions. It does not say "Connection lost". | The message on the screen | The last words were lost when the socket was closed: the frame was written, but closing threw it away. Report it. The fix is a short wait before the close, and its length has to be measured. |
 | 15 | While H and G play, a third phone G2 tries to join H. | G2 is told that it did not work. The match does not stutter. | G2: `link=N ended`. H: no new line. | If H's link ends, note its `why`. |
 
@@ -2791,3 +3226,5 @@ The module writes lines that begin with `BTGAME_BT`, and only when something cha
 | 17 | Refuse "nearby devices" when first asked, then allow it in Android's settings. | The app explains, and works afterwards. | No `BTGAME_ERROR` | Send the log. |
 | 18 | In a debug build, press "reload" during a match. | The app starts again, and hosting works at once. | `link=N ended why="app gone"`, `service off`, later `listening` | `listening` does not come: the old module is still holding the radio. Restart the app and report. |
 | 19 | Leave H in the lobby with the screen off for 30 minutes. | The battery loses little. | Android's battery page for this app | The wake lock is held while a host waits. If that is too much, it could start with the first caller instead. |
+| 20 | H: host a game and wait, nobody joins. Switch Bluetooth off, wait 5 s, switch it on. Do not touch the app. Then G looks for games. Repeat with two switches in a row. | H goes on waiting, and offers "Make visible" again. G sees H's game in the list. After "Make visible" G can join. | H: `adapter state=13`, `adapter state=12`, then `advert on` and `listening`, once each per restart. Before pressing "Make visible", try to join once: G's `discovery over named=…` shows whether H was still visible. | No second `advert on`: look for `advert failed` or `advert refused why=…`. No "Make visible" although Bluetooth was off for 5 s: report it. G could join without "Make visible": the visibility survives a restart on this phone. Note it. The offer is then not needed, but does no harm. |
+| 21 | H: press "Host" and at once Home. Come back after 5 s. | The game is still there. | Either `service on` at once, or `service failed why=…` and then `service on` after coming back. | No `service on` after coming back: the link will not survive the screen going off. Send the log. |
