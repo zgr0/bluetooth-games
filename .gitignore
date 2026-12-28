@@ -39,6 +39,12 @@ coverage/
 # typescript
 *.tsbuildinfo
 
+# personal Claude Code settings
+.claude/settings.local.json
+
+# what an Android build leaves in our own modules
+/modules/*/android/build/
+
 # generated native folders
 /ios
 /android

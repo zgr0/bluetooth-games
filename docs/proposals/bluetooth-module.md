@@ -60,7 +60,7 @@ New files are shown whole. Changed files are shown as a diff against the present
 
 #### `.gitignore`
 
-The build writes into the module's folder. (For `btgame-log` this was missed: 111 of its build files are in git. Not touched here.)
+The build writes into the module's folder. The rule for `modules/` does not cover it.
 
 ```diff
 --- a/.gitignore
