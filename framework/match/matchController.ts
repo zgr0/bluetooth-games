@@ -104,6 +104,7 @@ export class MatchController<S, V, I, P = unknown> {
   /** Once per tick, before `session.pump(tick)`. */
   update(tick: number): void {
     this.life.update(tick);
+    this.passDeadline();
     if (this.secrets !== null) this.updateSecrets(this.secrets);
   }
 
@@ -133,8 +134,10 @@ export class MatchController<S, V, I, P = unknown> {
   /** Guest: show a move at once and ask the host for it. */
   private guestSend(input: number): boolean {
     if (this.predicted !== null) return false; // one move in flight at a time
-    const next = this.stepWith(this.state!, 1, input, this.roundTick());
-    if (next === this.state) return false;
+    const tick = this.roundTick();
+    const s = this.idleStep(this.state!, tick);
+    const next = this.stepWith(s, 1, input, tick);
+    if (next === s) return false;
     if (!this.life.send(this.life.codec.moveReq(this.life.round(), input))) return false;
     this.predicted = next;
     this.sentInput = input;
@@ -227,6 +230,28 @@ export class MatchController<S, V, I, P = unknown> {
     return this.module.step(s, this.inputs, tick);
   }
 
+  /** `s` at `tick` if nobody moves: the same object, unless a deadline of the game has passed. */
+  private idleStep(s: S, tick: number): S {
+    this.inputs.fill(0);
+    return this.module.step(s, this.inputs, tick);
+  }
+
+  /**
+   * Let time pass in the game. Each phone does this by its own clock and sends
+   * nothing: the rules make a deadline part of the state, and give the same state
+   * at any tick after it (GameModule.step). So a phone that is a little early or
+   * late still agrees with the other one at the next COMMIT, where it counts.
+   *
+   * A guest's prediction stays as it is. The COMMIT that replaces it is on its way.
+   */
+  private passDeadline(): void {
+    if (this.state === null || this.life.phase().kind !== 'playing') return;
+    const next = this.idleStep(this.state, this.roundTick());
+    if (next === this.state) return;
+    this.state = next;
+    this.changed();
+  }
+
   private beginRound(seed: number): void {
     this.roundStartTick = this.life.lastTick();
     this.state = this.module.init(seed);
@@ -238,13 +263,14 @@ export class MatchController<S, V, I, P = unknown> {
 
   /** Host: try a move; commit and broadcast it if `step` accepts it. */
   private hostApply(player: PlayerIndex, input: number): boolean {
-    const s = this.state!;
     // Commit ticks must strictly increase. Two moves can land within one tick
     // (the guest's MOVE_REQ arrives, then the local player taps before the
     // next update). Committed at the same tick, the log would replay them as
     // ONE simultaneous step — a different game. Push the second to the next tick.
     const t = this.roundTick();
     const tick = t > this.lastCommitTick ? t : this.lastCommitTick + 1;
+    // `tick` can be one that `update` has not seen, and a deadline that passes there is not a move.
+    const s = this.idleStep(this.state!, tick);
     const next = this.stepWith(s, player, input, tick);
     if (next === s) return false;
     const hash = hashState(this.module, next, this.scratch);

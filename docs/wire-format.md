@@ -266,6 +266,10 @@ room: it sends ROOM_BYE, not a match BYE, and hangs up.
   the commit. The guest applies the same input at the same tick and compares;
   a mismatch (or the guest's `step()` ignoring the input) is a desync: BYE
   desync and end. Divergence is detected at the first move, not seen later.
+- Between two commits a game may let a deadline pass, e.g. two cards turn back at
+  a tick that is in its state. Nothing is sent for it: each phone does it by its
+  own round tick, and `step()` at the next COMMIT's `tick` does it first if the
+  phone was not there yet (`GameModule.step`).
 - **Next round**: either side sends REMATCH_REQ after a terminal state: 3 s after
   the round, or as soon as the player asks for it. In a realtime round it can
   arrive before the receiver has finished that same round, and must then be

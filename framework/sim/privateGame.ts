@@ -75,6 +75,8 @@ export function privateGame<G, V, I, P>(rules: PrivateRules<G, V, I, P>): Privat
       const entry: QaEntry = Object.freeze({ tick, asker, question, answer: input & MAX_ANSWER });
       return { game: rules.answered(s.game, entry), pending: null, log: Object.freeze([...s.log, entry]) };
     }
+    // Every idle tick comes here, and the loop below allocates.
+    if (inputs[0] === 0 && inputs[1] === 0) return s;
     if (s.log.length >= rules.maxQuestions) return s;
     for (const asker of [0, 1] as const) {
       const question = inputs[asker]!;

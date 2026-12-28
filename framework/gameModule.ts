@@ -94,6 +94,16 @@ export interface GameModule<S, V, I> extends GameBase<S, I> {
    * Returns the IDENTICAL object when the inputs change nothing (no input,
    * illegal move, terminal state). The framework relies on `next !== state`
    * to mean "this input was accepted", and it keeps idle ticks allocation-free.
+   *
+   * One exception: a deadline, that is a tick kept in the state, at which
+   * something happens without a move (e.g. two cards turn back). MatchController
+   * calls `step` without input on every tick for it. Nothing is sent when a
+   * deadline passes, and the phones get there at different moments, so:
+   * - `tick` may jump. The deadline has passed at any tick >= the stored one, and
+   *   the state after it must not depend on which tick that was.
+   * - With an input at such a tick, the deadline passes first:
+   *   step(s, inputs, t) equals step(step(s, none, t), inputs, t).
+   * - It must not end the round. Only a move can.
    */
   step(state: Readonly<S>, inputs: Readonly<Inputs>, tick: number): S;
 
