@@ -14,7 +14,7 @@ import {
 } from './constants';
 
 /**
- * Binary codec, wire version 1. Big-endian throughout.
+ * Binary codec for the wire format of PROTOCOL_VERSION. Big-endian throughout.
  *
  * Frame: [len:u8][type:u8][seq:u16][tick:u16][body…], len = bytes after itself.
  *
