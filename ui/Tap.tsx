@@ -3,10 +3,14 @@ import { Pressable, type PressableProps } from 'react-native';
 
 import { pressGuard } from './pressGuard';
 
-type Props = Omit<PressableProps, 'onPress' | 'onPressIn' | 'onPressOut' | 'onLongPress'> & { onPress: () => void };
+type Props = Omit<PressableProps, 'onPress' | 'onPressIn' | 'onPressOut' | 'onLongPress'> & {
+  onPress: () => void;
+  /** One more reason to ignore a tap. `down`: when the finger came down, on the clock of performance.now(). */
+  counts?: (down: number) => boolean;
+};
 
 /** A Pressable that ignores a tap meant for the screen before. For everything one can tap in the shell. */
-export function Tap({ onPress, ...rest }: Props) {
+export function Tap({ onPress, counts, ...rest }: Props) {
   /** Null without a finger: a screen reader presses without touching. */
   const down = useRef<number | null>(null);
   return (
@@ -22,7 +26,8 @@ export function Tap({ onPress, ...rest }: Props) {
         });
       }}
       onPress={() => {
-        if (pressGuard.allows(down.current ?? performance.now())) onPress();
+        const at = down.current ?? performance.now();
+        if (pressGuard.allows(at) && (counts?.(at) ?? true)) onPress();
       }}
     />
   );
