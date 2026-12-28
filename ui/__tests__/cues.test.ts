@@ -115,7 +115,6 @@ describe('the cues of whole matches', () => {
     const views: ShellView[] = [];
     const view = () => views.at(-1)!;
     const host = new ShellHost(createSimulatedWorld(1, 'typical'), {
-      now: () => 0,
       readFinger: () => NO_FINGER,
       showFrame: () => {},
       onView: (v) => {

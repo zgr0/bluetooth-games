@@ -12,9 +12,9 @@ let stop: (() => void) | null = null;
 let host: ShellHost | null = null;
 
 /** Start the shell, ending the one before it. */
-export function startShellMatch(seed: number, ports: Omit<ShellPorts, 'now'>): void {
+export function startShellMatch(seed: number, ports: ShellPorts): void {
   stopShell();
-  host = new ShellHost(createWorld(seed), { ...ports, now: () => performance.now() });
+  host = new ShellHost(createWorld(seed), ports);
   stop = runPongLoop(host, realTimer);
 }
 

@@ -26,7 +26,6 @@ function screens(world: ShellWorld, clock = { ms: 0 }) {
   const lines: string[] = [];
   const s = { finger: NO_FINGER, onView: (_: ShellView) => {} };
   const host = new ShellHost(world, {
-    now: () => clock.ms,
     readFinger: () => s.finger,
     showFrame: (code) => frames.push(code),
     onView: (v) => {

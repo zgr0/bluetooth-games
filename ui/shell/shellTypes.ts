@@ -42,8 +42,6 @@ export type ShellView = {
 
 /** ShellHost's only contact with the outside, so it does not know which thread it is on. */
 export type ShellPorts = {
-  /** Wall clock, any monotonic ms. */
-  now(): number;
   /** Where the finger is, in field units (fingerToField), or NO_FINGER. */
   readFinger(): number;
   /** A new frame (packFrame), or NO_FRAME when a match has left the screen. */

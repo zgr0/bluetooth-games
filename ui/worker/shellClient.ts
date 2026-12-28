@@ -94,7 +94,6 @@ function runOnWorker(seed: number, frame: Slot, finger: Slot, onView: ShellEvent
 /** One step per displayed frame, on the JS thread. For a radio that cannot be reached from a worker. */
 function runOnJs(seed: number, frame: Slot, finger: Slot, onView: ShellEvents['onView']): Shell {
   const host = new ShellHost(createWorld(seed), {
-    now: () => performance.now(),
     readFinger: () => finger.getDirty(),
     showFrame: (code) => frame.setDirty(code),
     onView,

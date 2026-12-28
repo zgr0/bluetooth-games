@@ -696,7 +696,6 @@ function simulated(world: ShellWorld = createSimulatedWorld(1, 'typical'), arriv
   const { useShell } = createShellStore({
     start: (events) => {
       host = new ShellHost(world, {
-        now: () => 0,
         readFinger: () => NO_FINGER,
         showFrame: () => {},
         onView: (v) => events.onView(structuredClone(v)),
@@ -984,7 +983,7 @@ function withPerson(role: 'host' | 'join') {
     return { nearby: world.phone(name, address), timer: sched, entropy: () => rng.nextU32(), clientId, simulated: true, pace };
   };
   const friend = new ShellHost(on('Friend', '00:02', 2, () => {}), {
-    now: () => 0, readFinger: () => NO_FINGER, showFrame: () => {}, onView: () => {}, onLog: () => {},
+    readFinger: () => NO_FINGER, showFrame: () => {}, onView: () => {}, onLog: () => {},
   });
   if (role === 'join') friend.send({ type: 'host' });
   const x = simulated(on('This phone', '00:01', 1, createPacer(sched)), (ticket) => friend.send({ type: 'join', ticket }));
