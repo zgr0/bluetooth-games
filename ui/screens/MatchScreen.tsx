@@ -10,7 +10,7 @@ import { PongField } from '../games/PongField';
 import { TttBoard } from '../games/TttBoard';
 import { useStrings } from '../i18n/useStrings';
 import { PairMark } from '../PairMark';
-import { isCovered } from '../shell/roomShown';
+import { friendGone, isCovered } from '../shell/roomShown';
 import { BACK_AGAIN_MS, shellClient, useShell } from '../shell/store';
 import { Tap } from '../Tap';
 import { BOTTOM_BAR, CORNER_W, DISPLAY_MAX_SCALE, TOP_BAR } from './Page';
@@ -29,6 +29,7 @@ export function MatchScreen() {
   const s = useStrings();
   const room = useShell((x) => x.view.room);
   const game = useShell((x) => x.view.game);
+  const gone = useShell((x) => friendGone(x.view));
   if (room === null) return null;
   const board = boardOf(game);
   const active = game?.phase.kind === 'playing' && room.link === 'ok';
@@ -52,7 +53,7 @@ export function MatchScreen() {
         {board === null && room.stage === 'series_over' ? (
           // The overlay has its own, and two of them are one too many.
           <View style={[styles.noBoard, isCovered(room.link) && styles.unseen]}>
-            <PairMark friend="here" size={1.6} />
+            <PairMark friend={gone ? 'missing' : 'here'} size={1.6} />
           </View>
         ) : null}
         <SeriesPanel />
