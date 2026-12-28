@@ -177,6 +177,16 @@ describe('MatchPort', () => {
     expect(matchSeed(s, 2)).toBe(seedForRound(s ^ 0x5bd1e995, 2));
   });
 
+  // The same numbers are in docs/wire-format.md: both phones have to come to the same seeds.
+  it.each([
+    [0xdeadbeef, 1, 0x9fddff7a, [0x6b6bd82a, 0x3796b2e3]],
+    [0xdeadbeef, 255, 0x1f798406, [0xad8c06cc, 0xaac721e5]],
+    [0x00000001, 1, 0x89bc4c7f, [0x16f5df36, 0x7bd7a62a]],
+  ])('session seed %i, match %i: pinned seeds', (session, matchNo, match, rounds) => {
+    expect(matchSeed(session, matchNo)).toBe(match);
+    expect([0, 1].map((round) => seedForRound(matchSeed(session, matchNo), round))).toEqual(rounds);
+  });
+
   it('two realtime matches in a row: the first is left mid-round, the second plays on in agreement', () => {
     const m = realtime(3);
     const confirmed = (n: number) => () => m.phones.every((p) => p.match!.ctl.stats().confirmed >= n);

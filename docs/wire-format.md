@@ -215,7 +215,13 @@ encoded/decoded by `framework/match/messages.ts`, pinned by
 `framework/__tests__/messages.test.ts`. The protocol layer treats them as
 opaque bytes. Byte 0 is the message type; big-endian as everywhere else. A first
 byte of 0x40 or higher is a lobby message (next section); anything lower goes to
-the running match.
+the running match. Without one it is the rest of a match that is over, and is
+ignored (for the one exception see Decided series below).
+
+Since version 4 a session outlives its matches: they come and go in a room
+(Lobby messages). The host opens each with MATCH_OPEN, and sends MATCH_START for
+round 0 once the guest has answered MATCH_READY. Every match counts its rounds
+from 0 again.
 
 | id   | type        | body after the type byte                                  | total | sent by |
 |------|-------------|-----------------------------------------------------------|-------|---------|
@@ -226,22 +232,24 @@ the running match.
 | 0x05 | REMATCH_REQ | round u8 (the round that just ended)                      | 2     | both    |
 | 0x06 | BYE         | reason u8: 0 = leave, 1 = game_mismatch, 2 = desync       | 2     | both    |
 
-A message is a `bad_message` — the receiver ends the match, it does not
-guess — if its type is unknown, its length differs from the table, or a field
-is out of range: COMMIT `player` > 1, BYE `reason` > 2, MATCH_START `seed` = 0
-(xorshift32 is stuck at 0). So is a message sent by the wrong role (e.g. a
-COMMIT reaching the host) or a MATCH_START for a round out of sequence.
+A message is a `bad_message` if its type is unknown, its length differs from the
+table, or a field is out of range: COMMIT `player` > 1, BYE `reason` > 2,
+MATCH_START `seed` = 0 (xorshift32 is stuck at 0). So is a message sent by the
+wrong role (e.g. a COMMIT reaching the host) or a MATCH_START for a round out of
+sequence. The receiver does not guess. It ends the match and with it the whole
+room: it sends ROOM_BYE, not a match BYE, and hangs up.
 
 - **Host is authoritative** (turn-based games). Only the host runs `step()` on a move first. It
   sends COMMIT for every accepted move — its own and the guest's — and
   MOVE_NACK for a guest move its `step()` ignored.
 - `round` (u8, wraps) tags every in-match message; anything for another round
   is stale and ignored.
-- `seed` = `seedForRound(handshakeSeed, round)` (`framework/sim/seed.ts`).
-  The guest derives it independently and refuses a MATCH_START that
-  disagrees (BYE desync).
+- `seed` belongs to the round of this match; see Seeds. The guest derives it
+  independently and refuses a MATCH_START that disagrees (BYE desync).
 - `gameId`/`gameVersion` must equal the guest's module, else BYE
-  game_mismatch. A rules change bumps `gameVersion`, not the protocol version.
+  game_mismatch. A guest that cannot play the game at all has said so before, in
+  its answer to MATCH_OPEN. A rules change bumps `gameVersion`, not the protocol
+  version.
 - `startAt` is the host's clock (u32 ms, wraps) at tick 0 of a realtime round;
   see Realtime inputs. Turn-based games send 0 and ignore it.
 - MOVE_REQ, COMMIT and MOVE_NACK belong to turn-based games only. In a
@@ -255,13 +263,49 @@ COMMIT reaching the host) or a MATCH_START for a round out of sequence.
   the commit. The guest applies the same input at the same tick and compares;
   a mismatch (or the guest's `step()` ignoring the input) is a desync: BYE
   desync and end. Divergence is detected at the first move, not seen later.
-- **Rematch**: either side sends REMATCH_REQ after a terminal state. In a realtime
-  round it can arrive before the receiver has finished that same round, and must
-  then be remembered. When the host has both, it sends MATCH_START with `round + 1`.
-- **BYE** is a graceful leave. The sender hangs up once the BYE is ACKed (or
-  after 30 ticks); the receiver keeps pumping a few ticks so the ACK goes out,
-  then hangs up. A peer that just vanishes is reported as a session failure
-  instead.
+- **Next round**: either side sends REMATCH_REQ after a terminal state: 3 s after
+  the round, or as soon as the player asks for it. In a realtime round it can
+  arrive before the receiver has finished that same round, and must then be
+  remembered. When the host has both, it sends MATCH_START with `round + 1`. The
+  round that decides the series has no next one: another series starts with
+  SERIES_REMATCH and a new match.
+- **BYE** ends the match, not the session. Both phones go back to the lobby and go
+  on pumping; nobody hangs up. The sender takes the match as closed once the BYE is
+  ACKed (or after 30 ticks), the receiver a few ticks after it came, and neither
+  sends anything for this match afterwards, apart from the empty GAME payload
+  described under Realtime inputs. To hang up there is ROOM_BYE. A peer
+  that just vanishes is reported as a session failure instead.
+
+### Seeds
+
+Every round has a seed of its own. It comes from the seed the handshake agreed
+on, by way of the match:
+
+```
+matchSeed = seedForRound(handshakeSeed XOR 0x5bd1e995, matchNo)
+seed      = seedForRound(matchSeed, round)
+
+seedForRound(base, n):                  n is a u8
+  z = base XOR ((n + 1) * 0x9e3779b9)
+  z = (z XOR (z >> 16)) * 0x85ebca6b
+  z = (z XOR (z >> 13)) * 0xc2b2ae35
+  z = z XOR (z >> 16)
+  return z, or 1 if z is 0
+```
+
+All values are u32: a product keeps its low 32 bits, and `>>` shifts zeros in.
+`matchNo` is the one in MATCH_OPEN. The XOR keeps the seed of a match apart from
+the round seeds of the handshake seed. A reconnect brings a new handshake, so new
+seeds for the matches after it.
+
+Code: `framework/sim/seed.ts` and `matchSeed` in `framework/room/matchPort.ts`.
+Test vectors, pinned by `framework/__tests__/matchPort.test.ts`:
+
+| handshakeSeed | matchNo | matchSeed    | seed, round 0 | seed, round 1 |
+|---------------|---------|--------------|---------------|---------------|
+| `0xdeadbeef`  | 1       | `0x9fddff7a` | `0x6b6bd82a`  | `0x3796b2e3`  |
+| `0xdeadbeef`  | 255     | `0x1f798406` | `0xad8c06cc`  | `0xaac721e5`  |
+| `0x00000001`  | 1       | `0x89bc4c7f` | `0x16f5df36`  | `0x7bd7a62a`  |
 
 ## Lobby messages (RELIABLE payload)
 
@@ -317,6 +361,10 @@ dials again if it was in the lobby before (see Reconnecting).
   phone that goes back to the lobby sends a match BYE(leave) all the same, and
   the other one follows it there. A host that has already announced the rematch
   ignores that BYE, because the guest will find MATCH_OPEN and answer it.
+- **ROOM_BYE** ends the room and the session. The sender hangs up once it is ACKed
+  (or after 30 ticks); the receiver keeps pumping a few ticks so that the ACK goes
+  out, then hangs up. Neither dials again. After ROOM_REFUSE (wrong_code, busy) both
+  hang up the same way, but the host goes on listening.
 - **Nickname.** At most 24 bytes of UTF-8. The sender cleans it in this order:
   remove control characters (below U+0020, and U+007F); remove leading and
   trailing whitespace, meaning everything JavaScript's `trim()` removes (Unicode
@@ -378,6 +426,11 @@ header; they are u16 and wrap (`unwrapTick`).
   out of order, and none of that matters: the next one repeats everything. At
   most 2 × (8 + 3 + 1) = 24 inputs can be outstanding, so frames stay ≤ 70 bytes.
 - An input, once sent, never changes.
+- **From which match.** The payload does not say. A phone therefore ignores every
+  GAME payload of a new match until its MATCH_START has passed, which the host has
+  then sent and the guest received: before that it may be one of the match before.
+  This loses nothing, because the next one repeats all inputs. RELIABLE messages
+  arrive in order and need no such rule.
 - **Start.** The host picks `startAt` about 1 s ahead. The guest converts it with
   `ClockSync.tickAt`, so both begin tick 0 together instead of one latency apart.
 - **Alignment.** `advantage` = sender's simTick − newest simTick it has seen from
@@ -389,7 +442,7 @@ header; they are u16 and wrap (`unwrapTick`).
   local input 3 ticks ahead.
 - **Desync check.** `hash` covers the state after `hashTick` ticks, all of them
   final: every 30 ticks, and at the end of the round. A disagreement ends the
-  match with BYE desync.
+  match with BYE desync, and both phones go back to the lobby.
 - After the round ends, both phones keep sending these payloads until the next
   round begins: the peer may still need our last inputs to finish the same round.
 - An **empty** GAME payload may follow the end of a match. It takes the place of a
