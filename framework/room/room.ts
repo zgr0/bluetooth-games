@@ -306,6 +306,11 @@ export class Room {
     return this.v;
   }
 
+  /**
+   * Every news, once and in order, for whoever does not look at `view()` on each
+   * tick. The app does look (ShellHost), so today only the tests use this: they
+   * would not see what changes and changes back between two looks.
+   */
   onChange(cb: (v: RoomView) => void): Unsubscribe {
     const l: Listener = { tell: cb };
     this.listeners.push(l);

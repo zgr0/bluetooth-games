@@ -49,6 +49,16 @@ const linksOf = (r: Room) => {
   });
   return seen;
 };
+/** Every news this phone hears of from now on: whether the friend can be told something, and which match is on screen. */
+const newsOf = (r: Room) => {
+  const old = r.match();
+  const news: string[] = [];
+  r.onChange((v) => {
+    const m = r.match();
+    news.push(`${v.reachable ? 'reachable' : 'gone'}, ${m === null ? 'no match' : m === old ? 'old match' : 'new match'}`);
+  });
+  return news;
+};
 const links = (p: Pair) => p.rooms.map((r) => r.view().link);
 const reachable = (p: Pair) => p.rooms.map((r) => r.view().reachable);
 const ends = (p: Pair) => p.rooms.map((r) => r.view().end);
@@ -126,16 +136,16 @@ describe('Room: the link drops and comes back', () => {
   it('a new match fires onChange even if nothing else is new', () => {
     const p = inMatch();
     // Back so soon that `link` never changes, and still 0-0.
-    const seen = p.rooms.map((r) => {
-      const matches: unknown[] = [];
-      r.onChange(() => matches.push(r.match()));
-      return matches;
-    });
+    const news = p.rooms.map(newsOf);
     const views = p.rooms.map((r) => r.view());
     cutFor(p, 200);
     p.reachPhase('playing');
+    // The host first says where they are, and has the new match only with the guest's answer.
+    expect(news).toEqual([
+      ['gone, old match', 'reachable, old match', 'reachable, new match'],
+      ['gone, old match', 'reachable, new match'],
+    ]);
     p.rooms.forEach((r, i) => {
-      expect(seen[i]!.at(-1)).toBe(r.match());
       expect(r.view()).toEqual(views[i]);
       expect(r.view()).not.toBe(views[i]); // or a store would not notice
     });
@@ -443,15 +453,14 @@ describe('Room: where both land', () => {
   it('a series_over that loses its match in a reconnect fires onChange, although the view says the same', () => {
     const p = seriesOver();
     const views = p.rooms.map((r) => r.view());
-    const seen = p.rooms.map((r) => {
-      const matches: unknown[] = [];
-      expect(r.match()).not.toBeNull();
-      r.onChange(() => matches.push(r.match()));
-      return matches;
-    });
+    expect(p.rooms.map((r) => r.match())).not.toContain(null);
+    const news = p.rooms.map(newsOf);
     cutFor(p, 200); // too short for `link` to change
+    expect(news).toEqual([
+      ['gone, old match', 'reachable, no match'],
+      ['gone, old match', 'reachable, no match'],
+    ]);
     p.rooms.forEach((r, i) => {
-      expect(seen[i]!.at(-1)).toBeNull();
       expect(r.view()).toEqual(views[i]);
       expect(r.view()).not.toBe(views[i]);
     });
