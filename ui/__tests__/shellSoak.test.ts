@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'vitest';
+
+import { RoomCodec } from '../../framework/room/roomMessages';
+import type { BestOf } from '../../framework/room/series';
+import { TickLoop } from '../../framework/tickLoop';
+import { PONG_ID } from '../../games/pong/pong';
+import { TICTACTOE_ID } from '../../games/tictactoe/tictactoe';
+import { RoleIntent } from '../../protocol/constants';
+import { ProtocolSession } from '../../protocol/session';
+import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
+import { PROFILES, type ProfileName } from '../../transport/fake/profiles';
+import type { Nearby, PeerConnector } from '../../transport/Nearby';
+import type { Transport } from '../../transport/Transport';
+import { NO_FINGER, UNITS_W } from '../pong/field';
+import type { ShellCommand, ShellView } from '../shell/shellTypes';
+import { inLobby, neighbourhood } from './shellHarness';
+
+/** The phone, and every connection it has ever opened. */
+function watched(phone: Nearby) {
+  const opened: Transport[] = [];
+  const watch = (c: PeerConnector): PeerConnector => ({
+    dispose: () => c.dispose(),
+    open: () => {
+      const t = c.open();
+      opened.push(t);
+      return t;
+    },
+  });
+  const nearby: Nearby = { ...phone, listen: () => watch(phone.listen()), dial: (address) => watch(phone.dial(address)) };
+  return { nearby, opened };
+}
+
+const stateOf = ({ mode, room }: ShellView) => (room === null ? mode : `${room.stage} ${room.link}`);
+
+/**
+ * Two apps whose players tap at random for some minutes, while the link comes and
+ * goes and strangers call. Now and then everything calms down, and then the two
+ * must agree. `left` gets every state that somebody left from, `met` every stage
+ * they were in together.
+ */
+function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set<string>) {
+  const n = neighbourhood({ seed, profile });
+  const rng = new Xorshift32(deriveSeed(seed, 1));
+  const chance = (one: number) => rng.range(1, one) === 1;
+  const pick = <T>(list: readonly T[]) => list[rng.range(0, list.length - 1)]!;
+
+  const phones = [1, 2].map((i) => {
+    const { nearby, opened } = watched(n.world.phone(`Phone ${i}`, `00:0${i}`));
+    return { app: n.app(nearby, i), opened };
+  });
+  const apps = phones.map((p) => p.app);
+
+  const link = n.link();
+  let fault: { until: number; end: () => void } | null = null;
+  const trouble = () => {
+    if (fault !== null && n.sched.now() < fault.until) return;
+    fault?.end();
+    fault = null;
+    if (!chance(20)) return;
+    const cut = chance(2);
+    if (cut) link.cut();
+    else link.setOptions({ dropRate: 1 });
+    // Shorter than anybody notices, up to longer than the room waits.
+    const ms = pick([rng.range(10, 400), rng.range(400, 3500), rng.range(3000, 9000), rng.range(9000, 45_000)]);
+    fault = { until: n.sched.now() + ms, end: () => (cut ? link.restore() : link.setOptions({ dropRate: PROFILES[profile].dropRate })) };
+  };
+
+  /** Calls one of the two, says something that does not belong there, or nothing, and hangs up. */
+  const stranger = n.world.phone('Stranger', '00:09');
+  const codec = new RoomCodec();
+  let calls: (() => void)[] = [];
+  const call = () => {
+    const victim = rng.range(0, 1);
+    const transport = stranger.dial(`00:0${victim + 1}`).open();
+    const session = new ProtocolSession({ transport, clock: n.sched, roleIntent: RoleIntent.GUEST, entropy: () => rng.nextU32() });
+    const words = pick([
+      () => null,
+      () => Uint8Array.of(0x40, 1, 2),
+      () => codec.bye(),
+      () => codec.hello('ZZZZ', 999, false, 'x'),
+      // The right code, but the friend is already there, or about to be.
+      () => (apps[victim]!.view().room === null ? null : codec.hello(apps[victim]!.view().ticket?.code ?? 'ZZZZ', 999, false, 'x')),
+    ]);
+    session.onEstablished(() => {
+      const bytes = words();
+      if (bytes !== null) session.sendReliable(bytes);
+    });
+    session.start();
+    transport.connect();
+    const loop = new TickLoop({ timer: n.sched, onTick: (t) => session.pump(t) });
+    loop.start();
+    const hangUp = () => {
+      session.close();
+      loop.stop();
+    };
+    const id = n.sched.after(rng.range(100, 8000), hangUp);
+    calls.push(() => {
+      n.sched.cancel(id);
+      hangUp();
+    });
+  };
+
+  /** One tap on the way out. It must work from everywhere, whatever the link does. */
+  const wayOut = (app: (typeof apps)[number]) => {
+    const from = stateOf(app.view());
+    left.add(from);
+    app.send(app.view().room === null ? 'stop' : 'leave');
+    expect(app.view(), `after leaving from ${from}`).toMatchObject({ mode: 'idle', room: null, game: null, problem: null });
+  };
+
+  const inRoom = (): ShellCommand =>
+    pick<() => ShellCommand>([
+      () => ({ type: 'pick', gameId: pick([PONG_ID, TICTACTOE_ID]), bestOf: pick<BestOf>([1, 1, 3, 5]) }),
+      () => ({ type: 'start' }),
+      () => ({ type: 'rematch' }),
+      () => ({ type: 'next_round' }),
+      () => ({ type: chance(3) ? 'to_lobby' : 'start' }),
+      () => ({ type: 'retry' }),
+      () => ({ type: 'profile', nickname: 'x', powerSave: chance(2) }),
+    ])();
+  const tap = (app: (typeof apps)[number]) => {
+    const { mode, hosts } = app.view();
+    const other = apps.find((x) => x !== app)!.view().mode;
+    app.finger = chance(4) ? NO_FINGER : rng.range(0, UNITS_W);
+    if (mode === 'idle') app.send(other === 'hosting' ? 'scan' : other === 'scanning' ? 'host' : pick(['host', 'scan']));
+    // Two who both host, or both search, have to think again.
+    else if (chance(mode === other && mode !== 'room' ? 4 : 40)) wayOut(app);
+    else if (mode === 'scanning' && hosts.length > 0) app.send({ type: 'join', ticket: pick(hosts).ticket });
+    else if (mode === 'hosting' && chance(8)) app.send('make_visible');
+    else if (mode === 'room' && chance(3)) app.send(inRoom());
+  };
+
+  const calmDown = () => {
+    fault?.end();
+    fault = null;
+    for (const end of calls) end();
+    calls = [];
+    for (const { app } of phones) app.finger = NO_FINGER;
+    // Longer than any wait there is.
+    n.run(35_000);
+  };
+  const agree = () => {
+    const [a, b] = apps.map((x) => x.view().room);
+    if (a?.link !== 'ok' || b?.link !== 'ok') return;
+    met.add(a.stage);
+    // In the lobby, `series` is only what is left of the last match.
+    const shown = (r: typeof a) => ({ stage: r.stage, reachable: r.reachable, pick: r.pick, series: r.stage === 'lobby' ? null : r.series });
+    expect(shown(a)).toEqual({ ...shown(b), reachable: true });
+    expect(a.me + b.me).toBe(1);
+  };
+
+  for (let i = 1; i <= 240; i++) {
+    trouble();
+    if (chance(20)) call();
+    tap(pick(apps));
+    // Whoever has the turn takes it, or a series would hardly ever get to its end.
+    for (const app of apps) app.send({ type: 'move', intent: { cell: rng.range(0, 8) } });
+    n.run(chance(4) ? rng.range(500, 6000) : rng.range(0, 250));
+    if (i % 40 > 0) continue;
+    calmDown();
+    agree();
+  }
+
+  // Nothing of all that keeps them from meeting again.
+  for (const app of apps) wayOut(app);
+  const [host, guest] = apps as [(typeof apps)[number], (typeof apps)[number]];
+  host.send('host');
+  guest.send({ type: 'join', ticket: host.view().ticket! });
+  n.until('both are in the lobby again', () => inLobby(host.view()) && inLobby(guest.view()), 60_000);
+
+  for (const app of apps) wayOut(app);
+  n.run(20_000);
+  expect(n.sched.pending()).toBe(0);
+  for (const { app, opened } of phones) {
+    expect(app.view().mode).toBe('idle');
+    expect(opened.filter((t) => t.state() !== 'disconnected')).toEqual([]);
+    expect(app.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+    app.host.dispose();
+  }
+}
+
+describe('two apps, whatever the players and the radio do', () => {
+  it('agree once they are connected, can always leave, and leave nothing behind', () => {
+    const [left, met] = [new Set<string>(), new Set<string>()];
+    for (let seed = 1; seed <= 24; seed++) evening(seed, (['good', 'typical', 'bad'] as const)[seed % 3]!, left, met);
+    // Or the evenings were too quiet to show anything.
+    expect([...met].sort()).toEqual(['lobby', 'match', 'series_over']);
+    expect([...left]).toEqual(
+      expect.arrayContaining(['hosting', 'scanning', 'joining', 'lobby ok', 'match ok', 'series_over ok', 'match reconnecting', 'match gave_up'])
+    );
+  });
+});

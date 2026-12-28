@@ -360,6 +360,7 @@ These are not part of the determinism suite, but run in `npm test`:
 | `framework/__tests__/roomReconnect.test.ts` | The link drops in the lobby, in a round, between rounds and at the end of a series. Both phones must go on with the same score. |
 | `framework/__tests__/joinFlow.test.ts` | From the code to the right host, among phones with the same name and phones that do not answer. |
 | `ui/__tests__/shellHost.test.ts`, `screenFor.test.ts` | The app without its screens, played against the simulated friend. |
+| `ui/__tests__/shellSoak.test.ts` | Two apps whose players tap at random, while the link drops and strangers call. Both must agree once they are connected, and leave nothing running behind. |
 
 ### Realtime matches: rollback and input delay
 

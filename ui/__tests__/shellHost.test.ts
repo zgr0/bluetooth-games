@@ -6,48 +6,16 @@ import { cutNickname } from '../../framework/room/roomMessages';
 import { PONG_ID } from '../../games/pong/pong';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
 import { decodeAdvert, encodeAdvert, hashName, newJoinCode, type JoinTicket } from '../../protocol/joinTicket';
-import { createFakeWorld } from '../../transport/fake/FakeNearby';
-import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
+import { Xorshift32 } from '../../transport/fake/prng';
 import type { ProfileName } from '../../transport/fake/profiles';
 import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { Nearby, PeerConnector } from '../../transport/Nearby';
 import type { Transport } from '../../transport/Transport';
 import { fingerToField, NO_FINGER, NO_FRAME, UNITS_PADDLE_HALF, UNITS_W, unpackFrame } from '../pong/field';
-import { HOST_GONE_MS, MAX_HOSTS, ShellHost } from '../shell/shellHost';
-import type { ShellCommand, ShellView, ShellWorld } from '../shell/shellTypes';
+import { HOST_GONE_MS, MAX_HOSTS } from '../shell/shellHost';
+import type { ShellView } from '../shell/shellTypes';
 import { createSimulatedWorld, FRIEND_NICKNAME, type SimulatedWorld } from '../shell/simulatedFriend';
-
-const FRAME_MS = 1000 / 60;
-
-/** A ShellHost with everything it says written down. `run` lets real time pass for it, one displayed frame at a time. */
-function screens(world: ShellWorld, clock = { ms: 0 }) {
-  const views: ShellView[] = [];
-  const frames: number[] = [];
-  const lines: string[] = [];
-  const s = { finger: NO_FINGER, onView: (_: ShellView) => {} };
-  const host = new ShellHost(world, {
-    readFinger: () => s.finger,
-    showFrame: (code) => frames.push(code),
-    onView: (v) => {
-      views.push(v);
-      s.onView(v);
-    },
-    onLog: (l) => lines.push(l),
-  });
-  const view = () => views.at(-1)!;
-  const send = (c: ShellCommand | string) => host.send((typeof c === 'string' ? { type: c } : c) as ShellCommand);
-  const run = (ms: number, each: () => void = () => {}) => {
-    for (const end = clock.ms + ms; clock.ms < end; ) {
-      host.pace((clock.ms += Math.min(ms, FRAME_MS)));
-      each();
-    }
-  };
-  const until = (what: string, done: (v: ShellView) => boolean, maxMs = 20_000, each: () => void = () => {}) => {
-    for (const end = clock.ms + maxMs; clock.ms < end && !done(view()); ) run(FRAME_MS, each);
-    expect(done(view()), `${what}, but the view is ${JSON.stringify(view())}`).toBe(true);
-  };
-  return Object.assign(s, { host, views, frames, lines, view, send, run, until });
-}
+import { inLobby, neighbourhood, screens } from './shellHarness';
 
 type Screens = ReturnType<typeof screens>;
 
@@ -56,7 +24,6 @@ function simulated(o: { seed?: number; profile?: ProfileName } = {}) {
   return Object.assign(screens(world), { world });
 }
 
-const inLobby = (v: ShellView) => v.mode === 'room' && v.room?.stage === 'lobby';
 const stage = (s: string) => (v: ShellView) => v.room?.stage === s;
 const link = (s: string) => (v: ShellView) => v.room?.link === s;
 const playing = (v: ShellView) => v.game?.phase.kind === 'playing';
@@ -91,29 +58,6 @@ const tapper = (s: Screens) => () => {
   const board = game?.board as TttView | null | undefined;
   if (room?.stage === 'match' && playing(s.view()) && board?.isMyTurn) s.send({ type: 'move', intent: { cell: board.cells.indexOf('') } });
 };
-
-/** Phones in one neighbourhood without a simulated friend: the tests play both sides. */
-function neighbourhood(o: { seed?: number; profile?: ProfileName } = {}) {
-  const seed = o.seed ?? 1;
-  const sched = new VirtualScheduler();
-  const world = createFakeWorld({ scheduler: sched, seed, options: o.profile ?? 'good' });
-  let stream = 10;
-  const app = (nearby: Nearby, clientId: number, extra: Partial<ShellWorld> = {}) => {
-    const rng = new Xorshift32(deriveSeed(seed, stream++));
-    return screens({ nearby, timer: sched, entropy: () => rng.nextU32(), clientId, simulated: false, pace: () => {}, ...extra });
-  };
-  const run = (ms: number, each: () => void = () => {}) => {
-    for (const end = sched.now() + ms; sched.now() < end; ) {
-      sched.advanceBy(Math.min(10, end - sched.now()));
-      each();
-    }
-  };
-  const until = (what: string, done: () => boolean, maxMs = 20_000, each?: () => void) => {
-    for (const end = sched.now() + maxMs; sched.now() < end && !done(); ) run(10, each);
-    expect(done(), what).toBe(true);
-  };
-  return { sched, world, app, run, until, link: () => world.link('00:01', '00:02') };
-}
 
 /** A radio that takes `ms` to notice that a link was closed. */
 function slowToClose(phone: Nearby, sched: VirtualScheduler, ms: number): Nearby {
