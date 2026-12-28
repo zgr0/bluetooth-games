@@ -8,7 +8,7 @@ Bluetooth Classic **RFCOMM** carries the game data (~20–40 ms round trip).
 BLE is only used to find the other phone. iOS is out of scope, because it
 cannot do RFCOMM.
 
-## Status (v0.1.0, wire protocol v5)
+## Status (v0.1.0, wire protocol v6)
 
 **Two real phones cannot play each other yet.** The native Bluetooth module is
 not there. It is written down as a proposal, with the code and a checklist for
@@ -191,12 +191,15 @@ Otherwise the app keeps calling Metro through the tunnel, and adb can hang.
    the phone until you choose one.
 2. **Host a game** shows a 4-character code and a QR code. **Join a game** lists
    the games nearby, or scans the QR code.
-3. **Lobby:** the host picks the game and one round, best of 3 or best of 5. The
-   guest sees the choice. A note says when either phone has its battery saver on.
+3. **Choose a game:** as soon as the two are connected, both see all the games and
+   each other's choice. When both have chosen the same game, it starts. The host
+   also sets one round, best of 3 or best of 5. A note says when either phone has
+   its battery saver on.
 4. **Match:** draws do not count. After a round the next one starts by itself
-   after 3 s. After the match: rematch, or back to the lobby.
-5. **Leave** in a match goes back to the lobby with your friend. **Leave** in the
-   lobby, or while the friend cannot be reached, goes home. During a round,
+   after 3 s. After the match: rematch, or choose another
+   game.
+5. **Leave** in a match goes back to choosing a game with your friend. **Leave**
+   there, or while the friend cannot be reached, goes home. During a round,
    Android's back has to be pressed twice, because a slide of the thumb can be
    taken for it.
 
@@ -235,13 +238,15 @@ It is called Robot, and it has a whole phone of its own inside your app: its own
 radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
 
 - **You host:** it joins after a few seconds.
-- **You join:** it hosts, so tap Robot in the list. It starts a best of 3 by
-  itself after about 3 s, first tic-tac-toe, then Pong, then Sea Battle, and so
-  on in turn.
+- **You join:** it hosts, so tap Robot in the list. The rounds are then its
+  choice: always best of 3.
+- **Choosing a game:** it agrees to yours after 1.5 s. If you take longer than 4 s
+  it chooses first: tic-tac-toe, then Pong, then Sea Battle, and so on in turn.
+  Nothing starts until you agree too.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
-**Cut link**, at the top right in the lobby and in a match, takes the radio link
+**Cut link**, at the top right while choosing and in a match, takes the radio link
 away. Press it again to give it back. That is how to see the three stages above.
 In a dev build the round tools button can lie over it: drag that away.
 
@@ -510,8 +515,8 @@ enforces this. A room gets its games passed in.
 The game code is deterministic: integer math only, no `Math.random`, no wall
 clock, and no iteration whose order can change. The rules, and the reasons
 behind them, are in [`CLAUDE.md`](CLAUDE.md). The wire format, including the
-match messages added in v2, the realtime inputs added in v3 and the lobby
-messages added in v4, is in [`docs/wire-format.md`](docs/wire-format.md). Any change to the bytes on the
+match messages added in v2, the realtime inputs added in v3, the lobby
+messages added in v4 and the choice of both players added in v6, is in [`docs/wire-format.md`](docs/wire-format.md). Any change to the bytes on the
 wire must bump `PROTOCOL_VERSION`.
 
 ## All commands

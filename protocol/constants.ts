@@ -16,8 +16,12 @@
  *
  * v5: games with secrets. Match messages COMMITMENT and REVEAL
  * (framework/match/messages.ts). A v4 build would end the room over the first one.
+ *
+ * v6: both players choose the game. The guest says its choice in GAME_CHOICE, and
+ * GAME_PICK can say that the host has none yet (framework/room/roomMessages.ts).
+ * A v5 host would end the room over the first GAME_CHOICE.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** 'B','T' — lets a HELLO from a non-peer be told apart from a version mismatch. */
 export const MAGIC_0 = 0x42;

@@ -28,10 +28,12 @@ describe('lobby messages', () => {
     expect(arr(c.status(true))).toEqual([0x42, 1]);
     expect(arr(c.status(false))).toEqual([0x42, 0]);
     expect(arr(c.gamePick(2, 5))).toEqual([0x43, 2, 5]);
+    expect(arr(c.gamePick(null, 3))).toEqual([0x43, 0, 3]);
     expect(arr(c.matchOpen(9, 2, 7, 5, 3, 1))).toEqual([0x44, 9, 2, 7, 5, 3, 1]);
     expect(arr(c.matchReady(9))).toEqual([0x45, 9]);
     expect(arr(c.seriesRematch(8))).toEqual([0x46, 8]);
     expect(arr(c.bye())).toEqual([0x47]);
+    expect(arr(c.gameChoice(2))).toEqual([0x48, 2]);
   });
 
   it('round-trips every type, at any offset', () => {
@@ -52,6 +54,8 @@ describe('lobby messages', () => {
     }
     expect(at(c.status(true))).toEqual({ type: RoomMsgType.ROOM_STATUS, powerSave: true });
     expect(at(c.gamePick(0xff, 1))).toEqual({ type: RoomMsgType.GAME_PICK, gameId: 0xff, bestOf: 1 });
+    expect(at(c.gamePick(null, 5))).toEqual({ type: RoomMsgType.GAME_PICK, gameId: null, bestOf: 5 });
+    expect(at(c.gameChoice(0xff))).toEqual({ type: RoomMsgType.GAME_CHOICE, gameId: 0xff });
     expect(at(c.matchOpen(0xff, 0xfe, 0xfd, 3, 1, 2))).toEqual(
       { type: RoomMsgType.MATCH_OPEN, matchNo: 0xff, gameId: 0xfe, gameVersion: 0xfd, bestOf: 3, winsHost: 1, winsGuest: 2 },
     );
@@ -71,9 +75,9 @@ describe('lobby messages', () => {
 
   it('refuses unknown types and wrong lengths', () => {
     expect(decode([])).toBeNull();
-    expect(decode([0x48])).toBeNull();
+    expect(decode([0x49])).toBeNull();
     expect(decode([0x01, 0])).toBeNull();
-    for (const good of [[0x41, 1], [0x42, 0], [0x43, 1, 3], [0x44, 1, 1, 1, 3, 0, 0], [0x45, 1], [0x46, 1], [0x47], hello([0x61])]) {
+    for (const good of [[0x41, 1], [0x42, 0], [0x43, 1, 3], [0x44, 1, 1, 1, 3, 0, 0], [0x45, 1], [0x46, 1], [0x47], [0x48, 1], hello([0x61])]) {
       expect(decode(good)).not.toBeNull();
       expect(decode([...good, 0])).toBeNull();
       expect(decode(good.slice(0, -1))).toBeNull();
@@ -81,7 +85,7 @@ describe('lobby messages', () => {
   });
 
   it('refuses a length that runs past the end of the buffer', () => {
-    for (const good of [[0x41, 1], [0x45, 1], [0x46, 1], hello([0x61])]) {
+    for (const good of [[0x41, 1], [0x45, 1], [0x46, 1], [0x48, 1], hello([0x61])]) {
       const cut = Uint8Array.from(good.slice(0, -1));
       expect(c.decode(cut, 0, good.length)).toBeNull();
       expect(c.decode(Uint8Array.from([0, ...good]), 2, good.length)).toBeNull();
@@ -94,7 +98,7 @@ describe('lobby messages', () => {
     for (let i = 0; i < 5000; i++) {
       const bytes = Uint8Array.from({ length: rng.range(0, 40) }, () => rng.nextU32() & 0xff);
       // Mostly real types, or nearly everything would stop at the first byte.
-      if (bytes.length > 0 && i % 8 !== 0) bytes[0] = rng.range(0x40, 0x48);
+      if (bytes.length > 0 && i % 8 !== 0) bytes[0] = rng.range(0x40, 0x49);
       if (bytes.length > 11 && i % 2 === 0) bytes.set([0x41, 0x42, 0x43, 0x44, 1, 2, 3, 4, 0, bytes.length - 11], 1);
       const offset = rng.range(0, 3);
       const length = i % 3 === 0 ? rng.range(0, 45) : Math.max(0, bytes.length - offset);
@@ -110,6 +114,7 @@ describe('lobby messages', () => {
     expect(decode([0x41, 4])).toBeNull();
     expect(decode([0x42, 2])).toBeNull();
     expect(decode([0x43, 1, 2])).toBeNull();
+    expect(decode([0x48, 0])).toBeNull(); // a choice that is none
     expect(decode([0x44, 1, 1, 1, 7, 0, 0])).toBeNull();
     expect(decode(hello([], { flags: 2 }))).toBeNull();
     expect(decode(hello(new Array<number>(25).fill(0x61)))).toBeNull();

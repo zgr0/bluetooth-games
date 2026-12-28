@@ -32,7 +32,7 @@ const THINK = Math.round(0.7 * TICK_HZ);
 const PLACE = 2 * TICK_HZ;
 
 /** What the friend taps next, and how long it takes to. */
-const TAP_AFTER = { start: 3 * TICK_HZ, next_round: TICK_HZ, rematch: TICK_HZ } as const;
+const TAP_AFTER = { suggest: 4 * TICK_HZ, agree: 1.5 * TICK_HZ, next_round: TICK_HZ, rematch: TICK_HZ } as const;
 type Tap = keyof typeof TAP_AFTER;
 
 export type SimulatedWorld = ShellWorld & {
@@ -160,7 +160,8 @@ function watched(phone: Nearby, friend: Watcher): Nearby {
  * through the radio, and it plays through the same Room calls as a person.
  *
  * It answers what the player does: joins a hosted game, hosts when the player
- * looks for one, always wants the next round and a rematch. Once the player's
+ * looks for one, always wants the next round and a rematch. If the player takes
+ * long to choose a game it chooses one itself, but it gives in to the player's. Once the player's
  * phone has gone silent it drops everything, so its loop does not run for nobody.
  */
 class SimulatedFriend implements Watcher {
@@ -182,8 +183,8 @@ class SimulatedFriend implements Watcher {
   private play: (tick: number) => void = () => {};
   /** Matches played, so that each gets its own luck. */
   private matches = 0;
-  /** Matches started as the host: the games take turns. */
-  private started = 0;
+  /** Games it was the first to choose: they take turns. */
+  private suggested = 0;
 
   constructor(
     private readonly phone: FakePhone,
@@ -324,7 +325,8 @@ class SimulatedFriend implements Watcher {
     if (tap === null || t - this.tapFrom < TAP_AFTER[tap]) return;
     if (tap === 'next_round') room.nextRound();
     else if (tap === 'rematch') room.rematchSeries();
-    else if (room.pickGame(GAMES[this.started % GAMES.length]!.id, 3) && room.startMatch()) this.started++;
+    else if (tap === 'agree') room.chooseGame(room.view().pick.theirs!);
+    else if (room.chooseGame(GAMES[this.suggested % GAMES.length]!.id)) this.suggested++;
   }
 
   private newBot(m: RoomMatch, me: 0 | 1): (tick: number) => void {
@@ -338,9 +340,12 @@ class SimulatedFriend implements Watcher {
 }
 
 function nextTap(room: Room): Tap | null {
-  const { stage, link, me, rematch } = room.view();
+  const { stage, link, pick, rematch } = room.view();
   if (link !== 'ok') return null;
-  if (stage === 'lobby') return me === 0 ? 'start' : null;
+  if (stage === 'lobby') {
+    if (pick.theirs === null) return pick.mine === null ? 'suggest' : null;
+    return pick.mine === pick.theirs ? null : 'agree';
+  }
   if (stage === 'series_over') return rematch.local ? null : 'rematch';
   const p = room.match()?.ctl.snapshot().phase;
   return stage === 'match' && p?.kind === 'round_over' && !p.localRematch ? 'next_round' : null;

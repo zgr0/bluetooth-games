@@ -27,7 +27,7 @@ export function LinkOverlay() {
   const roomy = isRoomy(window);
   const button: Record<OverlayButton, () => void> = { retry: () => send({ type: 'retry' }), leave: back };
   const { me, series } = room;
-  // In the lobby it would lie on the two phones, which have the space above them.
+  // In the lobby it lies on the title rather than on the games.
   const top = roomy && room.stage !== 'lobby' ? window.height * 0.2 : 72;
   return (
     // The note alone must not stop a finger that is on the Pong field, or the way out.

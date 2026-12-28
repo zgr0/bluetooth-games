@@ -50,9 +50,9 @@ function joined(o?: Parameters<typeof simulated>[0]) {
 }
 
 const start = (s: Screens, gameId: number, bestOf: 1 | 3 | 5 = 3) => {
-  s.send({ type: 'pick', gameId, bestOf });
-  s.send('start');
-  s.until('the match is on', playing);
+  s.send({ type: 'rounds', bestOf }); // ignored as the guest
+  s.until('the choice is made', (v) => v.room?.pick.mine === gameId, 1000, () => s.send({ type: 'choose', gameId }));
+  s.until('the friend agrees and the match is on', playing);
 };
 
 /** Tap the first free cell whenever it is our turn. */
@@ -375,8 +375,9 @@ describe('finding each other', () => {
     s.send({ type: 'profile', nickname: 'Ece', powerSave: true });
     expect(s.view().problem).toBe('unsupported');
     // Tapped just before the room was gone, for example.
-    for (const c of ['make_visible', 'start', 'next_round', 'rematch', 'to_lobby', 'retry', 'leave']) s.send(c);
-    s.send({ type: 'pick', gameId: PONG_ID, bestOf: 5 });
+    for (const c of ['make_visible', 'next_round', 'rematch', 'to_lobby', 'retry', 'leave']) s.send(c);
+    s.send({ type: 'choose', gameId: PONG_ID });
+    s.send({ type: 'rounds', bestOf: 5 });
     s.send({ type: 'move', intent: { cell: 1 } });
     expect(s.view().problem).toBe('unsupported');
     s.send('stop');
@@ -385,9 +386,10 @@ describe('finding each other', () => {
 
   it('ignores commands that make no sense now', () => {
     const s = simulated();
-    const all = ['make_visible', 'stop', 'start', 'next_round', 'rematch', 'to_lobby', 'retry', 'leave'];
+    const all = ['make_visible', 'stop', 'next_round', 'rematch', 'to_lobby', 'retry', 'leave'];
     for (const c of all) s.send(c);
-    s.send({ type: 'pick', gameId: PONG_ID, bestOf: 5 });
+    s.send({ type: 'choose', gameId: PONG_ID });
+    s.send({ type: 'rounds', bestOf: 5 });
     s.send({ type: 'move', intent: { cell: 1 } });
     expect(s.views).toHaveLength(1);
     s.send('host');
@@ -402,6 +404,34 @@ describe('finding each other', () => {
   });
 });
 
+describe('choosing with the simulated friend', () => {
+  const MEET = [['host', hosting], ['guest', joined]] as const;
+
+  it.each(MEET)('as the %s: it chooses a game if we take long, another one each time, and nothing starts before we agree', (_, meet) => {
+    const s = meet();
+    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, TICTACTOE_ID]) {
+      expect(s.view().room!.pick).toEqual({ mine: null, theirs: null, bestOf: 3 });
+      s.until('its choice', (v) => v.room!.pick.theirs !== null, 6000);
+      expect(s.view().room!.pick.theirs).toBe(id);
+      s.run(10_000);
+      expect(s.view().room).toMatchObject({ stage: 'lobby', pick: { mine: null, theirs: id } });
+      s.send({ type: 'choose', gameId: id });
+      s.until('the match', (v) => playing(v) && v.game!.gameId === id, 1000);
+      s.send('to_lobby');
+      s.until('the lobby', inLobby);
+    }
+  });
+
+  it.each(MEET)('as the %s: it gives in when we want another game than it does', (_, meet) => {
+    const s = meet();
+    s.until('its choice', (v) => v.room!.pick.theirs === TICTACTOE_ID, 6000);
+    s.send({ type: 'choose', gameId: PONG_ID });
+    s.run(1000);
+    expect(s.view().room).toMatchObject({ stage: 'lobby', pick: { mine: PONG_ID, theirs: TICTACTOE_ID } });
+    s.until('pong', (v) => playing(v) && v.game!.gameId === PONG_ID, 2000);
+  });
+});
+
 describe('playing', () => {
   it.each([
     ['host', hosting],
@@ -409,8 +439,7 @@ describe('playing', () => {
   ] as const)('a best of 3 of tic-tac-toe plays to series_over as the %s, and on into a rematch', (_, meet) => {
     const s = meet();
     const tap = tapper(s);
-    if (s.view().room!.me === 0) start(s, TICTACTOE_ID);
-    else s.until('the friend starts after 3 s', playing, 5000);
+    start(s, TICTACTOE_ID);
     expect(s.view().game).toMatchObject({ gameId: TICTACTOE_ID, points: [0, 0], board: { cells: expect.anything() } });
     s.until('series_over', stage('series_over'), 120_000, tap);
     const { series } = s.view().room!;
@@ -429,14 +458,7 @@ describe('playing', () => {
     ['guest', joined],
   ] as const)('a best of 3 of sea battle plays to series_over as the %s, and nobody sees the friend’s fleet early', (_, meet) => {
     const s = meet();
-    if (s.view().room!.me === 0) start(s, SEABATTLE_ID);
-    else {
-      for (const id of [TICTACTOE_ID, PONG_ID]) {
-        s.until('the match before', (v) => playing(v) && v.game!.gameId === id, 8000);
-        s.send('to_lobby');
-      }
-      s.until('sea battle', (v) => playing(v) && v.game!.gameId === SEABATTLE_ID, 8000);
-    }
+    start(s, SEABATTLE_ID);
     expect(s.view().game).toMatchObject({ secret: { stage: 'commit', ready: false, friendReady: false, theirs: null }, board: { fleet: null } });
     s.until('the friend has placed its ships', (v) => v.game!.secret!.friendReady, 3000);
     expect(s.view().game!.secret!.stage).toBe('commit'); // it waits for us, however long that takes
@@ -489,13 +511,7 @@ describe('playing', () => {
     ['guest', joined, 1],
   ] as const)('pong publishes frames and confirmed points for host and guest: as the %s', (_, meet, me) => {
     const s = meet();
-    if (me === 0) start(s, PONG_ID, 1);
-    else {
-      // The friend picks tic-tac-toe first and Pong after a return to the lobby.
-      s.until('the first match', playing);
-      s.send('to_lobby');
-      s.until('Pong', (v) => v.game?.gameId === PONG_ID && playing(v));
-    }
+    start(s, PONG_ID, 1);
     // A finger on the right of the screen: the paddle at the bottom goes there.
     s.finger = fingerToField(0.75 * UNITS_W, UNITS_W, me);
     s.run(4000);
@@ -551,24 +567,6 @@ describe('playing', () => {
     start2(p, PONG_ID);
     const views = [...p.a.views.slice(from[0]), ...p.b.views.slice(from[1])];
     for (const v of views) expect(v.game?.points ?? [0, 0]).toEqual([0, 0]);
-  });
-
-  it('the friend starts by itself, taking the games in turn, best of 3', () => {
-    const s = joined();
-    const from = s.world.timer.now();
-    s.until('the first match', playing);
-    expect(s.world.timer.now() - from).toBeGreaterThan(2900);
-    expect(s.world.timer.now() - from).toBeLessThan(4000);
-    const ids: number[] = [];
-    for (let i = 0; i < 4; i++) {
-      s.until('a match', playing);
-      ids.push(s.view().game!.gameId);
-      expect(s.view().room!.series.bestOf).toBe(3);
-      s.send('to_lobby');
-      s.until('the lobby', inLobby);
-      expect(s.view().game).toBeNull();
-    }
-    expect(ids).toEqual([TICTACTOE_ID, PONG_ID, SEABATTLE_ID, TICTACTOE_ID]);
   });
 
   it('logs one metric line per second while a session is up, rollbacks and tick included', () => {
@@ -857,8 +855,10 @@ describe('losing each other', () => {
 });
 
 function start2(p: ReturnType<typeof pair>, gameId: number, bestOf: 1 | 3 | 5 = 3) {
-  p.a.send({ type: 'pick', gameId, bestOf });
-  p.a.send('start');
+  p.a.send({ type: 'rounds', bestOf });
+  p.until('both choices', () => p.a.view().room?.pick.mine === gameId && p.b.view().room?.pick.mine === gameId, 1000, () => {
+    for (const x of [p.a, p.b]) x.send({ type: 'choose', gameId });
+  });
   p.until('both play', () => playing(p.a.view()) && playing(p.b.view()));
 }
 
@@ -890,8 +890,7 @@ describe('what the screens hear', () => {
     // A step of 5 ms has one tick at most.
     let most = 0;
     const p = pair();
-    p.a.send({ type: 'pick', gameId: TICTACTOE_ID, bestOf: 1 });
-    p.a.send('start');
+    start2(p, TICTACTOE_ID, 1);
     for (let i = 0; i < 4000; i++) {
       const n = p.b.views.length;
       p.sched.advanceBy(5);
@@ -956,7 +955,8 @@ describe('what the screens hear', () => {
     p.a.onView = (v) => {
       if (v.room?.stage === 'match') p.a.send('to_lobby');
     };
-    p.a.send('start');
+    p.until('both choices', () => p.a.view().room!.pick.theirs !== null, 1000, () => p.b.send({ type: 'choose', gameId: PONG_ID }));
+    p.a.send({ type: 'choose', gameId: PONG_ID });
     p.until('they were in the match', () => p.b.views.some(stage('match')));
     p.until('and are back', () => inLobby(p.a.view()) && inLobby(p.b.view()));
     const errors = () => p.b.lines.filter((l) => l.startsWith('BTGAME_ERROR'));
@@ -1085,10 +1085,14 @@ describe('the simulated world', () => {
   it('is deterministic for a seed', () => {
     const play = (seed: number) => {
       const s = joined({ seed });
-      const tap = tapper(s);
-      s.run(20_000, tap);
+      const move = tapper(s);
+      const tap = (gameId: number) => () => {
+        if (inLobby(s.view())) s.send({ type: 'choose', gameId });
+        move();
+      };
+      s.run(20_000, tap(TICTACTOE_ID));
       s.send('to_lobby');
-      s.run(20_000, tap);
+      s.run(20_000, tap(PONG_ID));
       return { views: s.views, frames: s.frames, lines: s.lines };
     };
     const once = play(5);

@@ -11,7 +11,8 @@ import type { BestOf } from '../../framework/room/series';
  * - In Turkish, never attach a suffix to a name or a number that is passed in:
  *   the right one depends on its vowels. Build the sentence around it.
  * - One word per thing. Round: "el". Match, which is the whole best-of-N: "maç".
- *   Host: "oyun kurmak". Join: "katılmak". Rematch: "rövanş". Lobby: "lobi".
+ *   Host: "oyun kurmak". Join: "katılmak". Rematch: "rövanş".
+ *   The lobby has no name: it is where the two choose a game.
  *   The code never says "series" to the player.
  * - Turkish says "sen". The plural is only for both players together.
  * - Say what to do next, and never whose fault it is.
@@ -27,7 +28,7 @@ const en = {
   cancel: 'Cancel',
   tryAgain: 'Try again',
   leave: 'Leave',
-  backToLobby: 'Back to lobby',
+  backToLobby: 'Choose another game',
   waitingForFriend: 'Waiting for your friend…',
   /** Shown for a player who has not typed a name. */
   noName: 'Player',
@@ -108,23 +109,29 @@ const en = {
 
   // --- lobby ---
   you: 'You',
-  connected: 'Connected',
-  whichGame: 'Which game?',
+  connectedTo: (name: string) => `Connected to ${name}`,
+  chooseGame: 'Choose a game',
+  /** Below the title, by who has chosen. */
+  bothChoose: 'Both of you choose. When you choose the same game, it starts.',
+  friendChooses: (name: string) => `Waiting for ${name} to choose the same game…`,
+  friendWants: (name: string, game: string) => `${name} wants to play ${game}. Choose it too and it starts.`,
+  choseDifferent: 'You chose different games. Agree on one to start.',
+  starting: 'Here we go!',
   /** By game id. */
   gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle' } as Readonly<Record<number, string>>,
+  gameLines: { 1: 'Three in a row wins', 2: 'First to 7 points', 3: 'Find and sink the hidden fleet' } as Readonly<Record<number, string>>,
   howManyRounds: 'How many rounds?',
   bestOf: { 1: 'One round', 3: 'Best of 3', 5: 'Best of 5' } satisfies Record<BestOf, string>,
-  isChoosing: (name: string) => `${name} is choosing…`,
-  start: 'Start',
+  /** For the guest, who cannot change it. `rounds` is one of bestOf. */
+  roundsByFriend: (name: string, rounds: string) => `Rounds, set by ${name}: ${rounds}`,
   powerSaveMine: 'Battery saver is on. Games may lag on this phone.',
   powerSavePeer: (name: string) => `Battery saver is on on ${name}'s phone. Games may lag.`,
   /**
-   * By RoomNotice kind. Both players read them, and only the host can start a
-   * match. `peer_left_match` also comes after a finished match, when the friend
+   * By RoomNotice kind. Both players read them. `peer_left_match` also comes after a finished match, when the friend
    * turns down a rematch. `match_failed` only comes from a desync.
    */
   notices: {
-    peer_left_match: "Your friend went back to the lobby, so you're both here.",
+    peer_left_match: "Your friend went back to choosing a game, so you're both here.",
     game_mismatch: 'Your phones have different versions of this game. Try another game, or update the app on both phones.',
     match_failed: 'The match went differently on the two phones, so it was stopped. The two of you can go on with a new one.',
   } satisfies Record<RoomNotice['kind'], string>,
@@ -261,7 +268,7 @@ const tr: Strings = {
   cancel: 'Vazgeç',
   tryAgain: 'Tekrar dene',
   leave: 'Ayrıl',
-  backToLobby: 'Lobiye dön',
+  backToLobby: 'Başka oyun seç',
   waitingForFriend: 'Arkadaşın bekleniyor…',
   noName: 'Oyuncu',
 
@@ -339,17 +346,22 @@ const tr: Strings = {
 
   // --- lobby ---
   you: 'Sen',
-  connected: 'Bağlı',
-  whichGame: 'Hangi oyun?',
+  connectedTo: (name) => `Bağlı: ${name}`,
+  chooseGame: 'Oyun seçin',
+  bothChoose: 'İkiniz de seçin. Aynı oyunu seçince oyun başlar.',
+  friendChooses: (name) => `Aynı oyunu seçmesi için ${name} bekleniyor…`,
+  friendWants: (name, game) => `${name} şunu seçti: ${game}. Sen de seçersen başlar.`,
+  choseDifferent: 'Farklı oyunlar seçtiniz. Başlamak için aynı oyunu seçin.',
+  starting: 'Başlıyoruz!',
   gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı' },
+  gameLines: { 1: 'Üç işareti yan yana getiren kazanır', 2: '7 sayıya ulaşan kazanır', 3: 'Gizli filoyu bul ve batır' },
   howManyRounds: 'Kaç el?',
   bestOf: { 1: 'Tek el', 3: '2 el alan kazanır', 5: '3 el alan kazanır' },
-  isChoosing: (name) => `${name} seçim yapıyor…`,
-  start: 'Başla',
+  roundsByFriend: (name, rounds) => `${name} belirledi: ${rounds}`,
   powerSaveMine: 'Pil tasarrufu açık. Oyun bu telefonda takılabilir.',
   powerSavePeer: (name) => `${name} pil tasarrufu kullanıyor. Oyun takılabilir.`,
   notices: {
-    peer_left_match: 'Arkadaşın lobiye döndü. İkiniz de lobidesiniz.',
+    peer_left_match: 'Arkadaşın oyun seçimine döndü. İkiniz de buradasınız.',
     game_mismatch: 'Bu oyunun sürümü iki telefonda farklı. Başka bir oyun dene ya da uygulamayı iki telefonda da güncelle.',
     match_failed: 'Oyun iki telefonda farklı ilerlediği için maç durdu. Yeni bir maçla devam edebilirsiniz.',
   },

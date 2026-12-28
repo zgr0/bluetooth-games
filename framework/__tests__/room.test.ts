@@ -54,25 +54,119 @@ describe('Room: lobby', () => {
     expect(p.rooms.map((r) => r.view().reachable)).toEqual([false, false]);
   });
 
-  it("the host's pick shows on the guest; the guest cannot pick or start", () => {
-    const p = roomPair({ games: [oneMove(), oneMove({ id: 7 })], guestGames: [oneMove({ id: 7 }), oneMove()] });
-    expect(p.host.pickGame(7, 5)).toBe(false); // not in the lobby yet
-    expect(p.host.startMatch()).toBe(false);
+  const TWO = [oneMove(), oneMove({ id: 7 })];
+  const picks = (p: ReturnType<typeof roomPair>) => p.rooms.map((r) => r.view().pick);
+
+  it('each phone shows both choices, and only the host sets the rounds', () => {
+    const p = roomPair({ games: TWO });
+    for (const r of p.rooms) expect([r.chooseGame(7), r.setRounds(5)]).toEqual([false, false]); // not in the lobby yet
     p.reach('lobby');
     p.run(500);
-    // The lists differ in order, so this one was sent.
-    expect(p.guest.view().pick).toEqual({ gameId: 0xe1, bestOf: 3 });
+    expect(picks(p)).toEqual([0, 1].map(() => ({ mine: null, theirs: null, bestOf: 3 })));
 
-    expect(p.host.pickGame(7, 5)).toBe(true);
-    expect(p.host.pickGame(99, 5)).toBe(false); // the host has no such game
+    expect(p.host.chooseGame(7)).toBe(true);
+    expect(p.host.setRounds(5)).toBe(true);
+    expect(p.host.chooseGame(99)).toBe(false); // there is no such game
     p.run(500);
-    for (const r of p.rooms) expect(r.view().pick).toEqual({ gameId: 7, bestOf: 5 });
+    expect(picks(p)).toEqual([{ mine: 7, theirs: null, bestOf: 5 }, { mine: null, theirs: 7, bestOf: 5 }]);
 
-    expect(p.guest.pickGame(0xe1, 1)).toBe(false);
-    expect(p.guest.startMatch()).toBe(false);
-    p.run(500);
+    expect(p.guest.chooseGame(0xe1)).toBe(true);
+    expect(p.guest.chooseGame(99)).toBe(false);
+    expect(p.guest.setRounds(1)).toBe(false);
+    p.run(3000);
+    expect(picks(p)).toEqual([{ mine: 7, theirs: 0xe1, bestOf: 5 }, { mine: 0xe1, theirs: 7, bestOf: 5 }]);
     expect(p.stages()).toEqual(['lobby', 'lobby']);
-    for (const r of p.rooms) expect(r.view().pick).toEqual({ gameId: 7, bestOf: 5 });
+  });
+
+  it.each(PROFILES)('%s: the match starts once both have chosen the same game, whoever is last', (options) => {
+    for (const last of [0, 1] as const) {
+      const p = inLobby({ options, games: TWO });
+      expect(p.host.setRounds(5)).toBe(true);
+      expect(p.runUntil(() => p.rooms[1 - last]!.chooseGame(7), 5000)).toBe(true);
+      expect(p.runUntil(() => p.rooms[last].chooseGame(0xe1), 5000)).toBe(true);
+      p.run(3000);
+      expect(p.stages()).toEqual(['lobby', 'lobby']);
+      expect(p.rooms[last].chooseGame(7)).toBe(true);
+      p.reach('match');
+      p.reachPhase('playing');
+      for (const r of p.rooms) {
+        expect(r.match()!.game.id).toBe(7);
+        expect(r.view().series.bestOf).toBe(5);
+      }
+    }
+  });
+
+  it('a choice counts for one match only: back in the lobby nothing starts by itself', () => {
+    for (const who of [0, 1] as const) {
+      const p = inMatch({ games: TWO });
+      p.rooms[who].backToLobby();
+      p.reach('lobby');
+      p.run(3000);
+      expect(p.stages()).toEqual(['lobby', 'lobby']);
+      expect(picks(p)).toEqual([0, 1].map(() => ({ mine: null, theirs: null, bestOf: 3 })));
+      // One of them again is not enough either.
+      p.rooms[who].chooseGame(0xe1);
+      p.run(3000);
+      expect(p.stages()).toEqual(['lobby', 'lobby']);
+      p.startMatch(7);
+    }
+  });
+
+  it('a choice right behind the goodbye to a match is not lost', () => {
+    for (const who of [0, 1] as const) {
+      for (let seed = 1; seed <= 40; seed++) {
+        const p = inMatch({ options: { rttMs: 60, dropRate: 0.3 }, seed, games: TWO });
+        p.rooms[who].backToLobby();
+        expect(p.runUntil(() => p.rooms[who].chooseGame(7), 5000)).toBe(true);
+        expect(p.runUntil(() => p.rooms[1 - who]!.view().pick.theirs === 7, 10_000), `seed ${seed}`).toBe(true);
+        p.reach('lobby');
+        expect(p.rooms[1 - who]!.view().pick.theirs).toBe(7);
+        expect(p.runUntil(() => p.rooms[1 - who]!.chooseGame(7), 5000)).toBe(true);
+        p.reach('match');
+      }
+    }
+  });
+
+  // Every moment around the host's answer, a few ms apart.
+  it('changing the choice while the friend agrees to it: a match for both or for neither', () => {
+    const outcomes = new Set<string>();
+    for (const who of [0, 1] as const) {
+      for (let delay = 0; delay <= 160; delay += 5) {
+        const p = inLobby({ games: TWO });
+        p.run(300);
+        p.rooms[who].chooseGame(7);
+        p.run(300);
+        p.rooms[1 - who]!.chooseGame(7);
+        p.run(delay);
+        p.rooms[who].chooseGame(0xe1);
+        p.run(2000);
+        const at = `phone ${who} after ${delay} ms`;
+        const [h, g] = p.stages();
+        expect(h, at).toBe(g);
+        outcomes.add(h!);
+        if (h === 'match') {
+          expect(p.rooms.map((r) => r.match()!.game.id), at).toEqual([7, 7]);
+          p.host.backToLobby();
+          p.reach('lobby');
+          p.run(1000);
+          // The change of mind belonged to before that match.
+          expect(p.stages(), at).toEqual(['lobby', 'lobby']);
+          expect(picks(p), at).toEqual([0, 1].map(() => ({ mine: null, theirs: null, bestOf: 3 })));
+        }
+      }
+    }
+    expect([...outcomes].sort()).toEqual(['lobby', 'match']);
+  });
+
+  it('with a full channel the match starts as soon as there is room', () => {
+    const p = inLobby();
+    p.run(500);
+    p.guest.chooseGame(0xe1);
+    p.run(300);
+    expect(p.host.chooseGame(0xe1)).toBe(true);
+    fillWindow(p.host); // before the tick that would announce the match
+    p.reach('match');
+    p.reachPhase('playing');
   });
 
   it("leaving the lobby ends the friend's room with peer_left", () => {
@@ -437,7 +531,7 @@ describe('Room: series', () => {
 
   it('match numbers wrap from 255 to 0', () => {
     const p = inLobby();
-    p.host.pickGame(0xe1, 1);
+    p.host.setRounds(1);
     const numbers: number[] = [];
     p.guest.session()!.onReliable((b, off, len) => {
       const m = lobby.decode(b, off, len);
@@ -460,7 +554,7 @@ describe('Room: series', () => {
 
   it.each(PROFILES)('%s: a realtime series runs to its end, and again', (options) => {
     const p = inLobby({ options, games: [movers({ goal: 1 })] });
-    p.host.pickGame(0xf1, 1);
+    p.host.setRounds(1);
     p.startMatch();
     for (let i = 0; i < 2; i++) {
       let t = 0;
@@ -502,7 +596,7 @@ describe('Room: back to the lobby', () => {
     for (let seed = 1; seed <= 60; seed++) {
       const p = inMatch({ options: { rttMs: 60, dropRate: 0.3 }, seed });
       p.guest.backToLobby();
-      expect(p.runUntil(() => p.host.pickGame(0xe1, 5), 5000)).toBe(true);
+      expect(p.runUntil(() => p.host.setRounds(5), 5000)).toBe(true);
       expect(p.runUntil(() => p.guest.view().pick.bestOf === 5, 10_000)).toBe(true);
       p.reach('lobby');
       expect(p.guest.view().notice, `seed ${seed}`).toBeNull();
@@ -516,17 +610,26 @@ describe('Room: back to the lobby', () => {
     expect(notices(p)).toEqual([{ kind: 'peer_left_match' }, null]);
   });
 
+  /** Says the guest's choice by hand: a Room would not choose a game it does not have. */
+  const agree = (p: ReturnType<typeof inLobby>) => {
+    p.run(300);
+    p.guest.session()!.sendReliable(lobby.gameChoice(0xe1));
+    p.run(300);
+    expect(p.host.chooseGame(0xe1)).toBe(true);
+  };
+
   it('different rule versions: both back in the lobby with game_mismatch', () => {
     for (const guestGames of [[oneMove({ version: 2 })], [oneMove({ id: 9 })]]) {
       const p = inLobby({ guestGames });
-      expect(p.host.startMatch()).toBe(true);
+      agree(p);
       p.run(1000);
       expect(p.stages()).toEqual(['lobby', 'lobby']);
+      expect(p.host.view().pick).toEqual({ mine: null, theirs: null, bestOf: 3 }); // or it would start again and again
       expect(notices(p)).toEqual([{ kind: 'game_mismatch' }, { kind: 'game_mismatch' }]);
       const v = p.host.view();
-      expect(p.host.startMatch()).toBe(true); // not stuck waiting for an answer
+      agree(p); // not stuck waiting for an answer
       p.run(1000);
-      expect(p.host.view()).toBe(v); // the same news again is no news
+      expect(p.host.view()).toEqual(v);
     }
   });
 
@@ -541,12 +644,12 @@ describe('Room: back to the lobby', () => {
     for (const n of notices(p)) expect(n).toMatchObject({ kind: 'match_failed', reason: { kind: 'desync' } });
   });
 
-  it('while MATCH_OPEN is unanswered the stage stays and the host can neither pick nor start', () => {
+  it('while MATCH_OPEN is unanswered the stage stays and the host can change neither game nor rounds', () => {
     const p = inLobby();
-    expect(p.host.startMatch()).toBe(true);
+    p.announce();
     expect(p.host.view().stage).toBe('lobby');
-    expect(p.host.startMatch()).toBe(false);
-    expect(p.host.pickGame(0xe1, 5)).toBe(false);
+    expect(p.host.chooseGame(0xe1)).toBe(false);
+    expect(p.host.setRounds(5)).toBe(false);
     p.reach('match');
   });
 
@@ -555,7 +658,7 @@ describe('Room: back to the lobby', () => {
     p.run(500);
     p.link.setOptions({ rttMs: 200 });
     p.guest.session()!.sendReliable(lobby.matchReady(9));
-    p.host.startMatch();
+    p.announce();
     p.run(180); // the stray one is here, the real one is not
     expect(p.host.view().stage).toBe('lobby');
     p.reach('match');
@@ -638,19 +741,21 @@ describe('Room: broken matches and messages', () => {
 
   it('a MATCH_READY the channel refused closes the session', () => {
     const p = inLobby();
-    // Taps at the same instant, so that the window is still full when MATCH_OPEN lands.
-    p.link.setOptions({ rttMs: 200 });
+    p.run(1000); // right after connecting, the clock sync goes before MATCH_OPEN
     const s = p.guest.session()!;
-    p.host.startMatch();
-    p.run(90);
-    fillWindow(p.guest);
-    p.run(200);
+    p.announce();
+    // Full at every moment, whenever MATCH_OPEN lands.
+    for (let ms = 0; ms < 1000 && s.state() === 'established'; ms += 5) {
+      fillWindow(p.guest);
+      p.run(5);
+    }
     expect(s.state()).toBe('closed');
     startsOver(p, [null, p.guest.match()]);
   });
 
   const wrongForGuest: [string, () => Uint8Array][] = [
     ['MATCH_READY', () => lobby.matchReady(1)],
+    ['GAME_CHOICE', () => lobby.gameChoice(0xe1)],
     ['ROOM_REFUSE(game_mismatch)', () => lobby.refuse(RefuseReason.GAME_MISMATCH)],
     ['an unknown type', () => Uint8Array.of(0x60)],
     ['a wrong length', () => Uint8Array.of(0x42)],
@@ -702,7 +807,7 @@ describe('Room: broken matches and messages', () => {
 
     // Another match number answers nothing, neither an opening match nor a finished one.
     g.sendReliable(lobby.matchReady(9));
-    p.host.pickGame(0xe1, 1);
+    p.host.setRounds(1);
     p.startMatch();
     p.playRound(0);
     p.reach('series_over');
@@ -758,12 +863,12 @@ describe('Room: ticks, views and the end', () => {
     const off = p.guest.onChange((v) => seen.push(v));
     const v = p.guest.view();
     p.run(3000);
-    p.host.pickGame(0xe1, 3); // the same pick as before
+    p.host.setRounds(3); // as before
     p.run(500);
     expect(seen).toEqual([]);
     expect(p.guest.view()).toBe(v);
 
-    p.host.pickGame(0xe1, 5);
+    p.host.setRounds(5);
     p.run(500);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toBe(p.guest.view());
@@ -784,7 +889,8 @@ describe('Room: ticks, views and the end', () => {
       if (v.stage === 'match') p.host.leave();
     });
     p.host.onChange((v) => seen.push(v.stage));
-    p.host.startMatch();
+    p.announce();
+    seen.length = 0;
     p.run(500);
     expect(seen).toEqual(['ended']);
   });
@@ -795,7 +901,7 @@ describe('Room: ticks, views and the end', () => {
     p.host.onChange(() => off());
     const off = p.host.onChange(() => seen.push('removed'));
     p.host.onChange(() => seen.push('other'));
-    p.host.pickGame(0xe1, 5);
+    p.host.setRounds(5);
     expect(seen).toEqual(['other']);
   });
 
@@ -804,7 +910,7 @@ describe('Room: ticks, views and the end', () => {
     const seen: RoomView[] = [];
     p.host.onChange(() => p.host.dispose());
     p.host.onChange((v) => seen.push(v));
-    p.host.pickGame(0xe1, 5);
+    p.host.setRounds(5);
     expect(seen).toEqual([]);
   });
 
@@ -816,7 +922,7 @@ describe('Room: ticks, views and the end', () => {
     p.host.onChange(count);
     off();
     off();
-    p.host.pickGame(0xe1, 5);
+    p.host.setRounds(5);
     expect(calls).toBe(1);
   });
 
@@ -830,7 +936,7 @@ describe('Room: ticks, views and the end', () => {
     p.host.onChange((v) => seen.push(v.pick.bestOf));
     p.host.onChange(fail('second'));
     p.host.onChange((v) => seen.push(v.pick.bestOf));
-    expect(() => p.host.pickGame(0xe1, 5)).toThrow('first');
+    expect(() => p.host.setRounds(5)).toThrow('first');
     expect(seen).toEqual([5, 5]);
     p.run(200);
     expect(p.guest.view().pick.bestOf).toBe(5);
@@ -846,8 +952,8 @@ describe('Room: ticks, views and the end', () => {
       const seen: number[] = [];
       p.guest.onChange((n) => seen.push(n.pick.bestOf));
       const s = p.host.session()!;
-      s.sendReliable(lobby.gamePick(0xe1, 5));
-      s.sendReliable(lobby.gamePick(0xe1, 3));
+      s.sendReliable(lobby.gamePick(null, 5));
+      s.sendReliable(lobby.gamePick(null, 3));
       p.link.setOptions({ dropRate: 1 });
       p.run(lossMs);
       p.link.setOptions({ dropRate: 0 });
@@ -905,7 +1011,7 @@ describe('Room: ticks, views and the end', () => {
       r.setPowerSave(true);
       r.backToLobby();
       r.retryNow();
-      expect([r.pickGame(0xe1, 1), r.startMatch(), r.nextRound(), r.rematchSeries()]).toEqual([false, false, false, false]);
+      expect([r.chooseGame(0xe1), r.setRounds(1), r.nextRound(), r.rematchSeries()]).toEqual([false, false, false, false]);
       r.leave();
       expect(r.session()).toBeNull();
     }

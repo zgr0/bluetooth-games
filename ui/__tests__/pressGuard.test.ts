@@ -12,7 +12,7 @@ const IDLE: ShellView = {
 const TICKET = { code: 'ABCD', nameHash: 7 };
 const room = (stage: RoomView['stage']): ShellView => ({ ...IDLE, mode: 'room', room: { stage, link: 'ok' } as RoomView });
 const ROOM: RoomView = {
-  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { mine: null, theirs: null, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const failed: ShellView = { ...IDLE, problem: 'not_found' };
@@ -119,7 +119,7 @@ it('play and small news in a room do not hold the taps up', () => {
   same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', ...gone })]);
   const over = (r: Partial<RoomView>): State => ['home', inRoom({ stage: 'series_over', ...r }), null, WON];
   same(over({}), over({ rematch: { local: false, peer: true } }), over({ rematch: { local: true, peer: true } }));
-  same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', pick: { gameId: 2, bestOf: 5 } })]);
+  same(['home', inRoom({ stage: 'lobby' })], ['home', inRoom({ stage: 'lobby', pick: { mine: 2, theirs: 1, bestOf: 5 } })]);
 });
 
 it('works again by itself, and for a screen that comes back', () => {

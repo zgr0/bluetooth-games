@@ -110,13 +110,17 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     expect(app.view(), `after leaving from ${from}`).toMatchObject({ mode: 'idle', room: null, game: null, problem: null });
   };
 
-  const inRoom = (): ShellCommand =>
+  const choose = (theirs: number | null | undefined): ShellCommand =>
+    // Mostly what the friend wants, or they would hardly ever play.
+    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID]) });
+  const inRoom = (theirs: number | null | undefined): ShellCommand =>
     pick<() => ShellCommand>([
-      () => ({ type: 'pick', gameId: pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID]), bestOf: pick<BestOf>([1, 1, 3, 5]) }),
-      () => ({ type: 'start' }),
+      () => ({ type: 'rounds', bestOf: pick<BestOf>([1, 1, 3, 5]) }),
+      () => choose(theirs),
+      () => choose(theirs),
       () => ({ type: 'rematch' }),
       () => ({ type: 'next_round' }),
-      () => ({ type: chance(3) ? 'to_lobby' : 'start' }),
+      () => (chance(3) ? { type: 'to_lobby' } : choose(theirs)),
       () => ({ type: 'retry' }),
       () => ({ type: 'profile', nickname: 'x', powerSave: chance(2) }),
     ])();
@@ -129,7 +133,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     else if (chance(mode === other && mode !== 'room' ? 4 : 40)) wayOut(app);
     else if (mode === 'scanning' && hosts.length > 0) app.send({ type: 'join', ticket: pick(hosts).ticket });
     else if (mode === 'hosting' && chance(8)) app.send('make_visible');
-    else if (mode === 'room' && chance(3)) app.send(inRoom());
+    else if (mode === 'room' && chance(3)) app.send(inRoom(app.view().room?.pick.theirs));
   };
 
   const calmDown = () => {
@@ -146,9 +150,12 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     if (a?.link !== 'ok' || b?.link !== 'ok') return;
     met.add(a.stage);
     // In the lobby, `series` is only what is left of the last match.
-    const shown = (r: typeof a) => ({ stage: r.stage, reachable: r.reachable, pick: r.pick, series: r.stage === 'lobby' ? null : r.series });
+    const shown = (r: typeof a) => ({ stage: r.stage, reachable: r.reachable, bestOf: r.pick.bestOf, series: r.stage === 'lobby' ? null : r.series });
     expect(shown(a)).toEqual({ ...shown(b), reachable: true });
     expect(a.me + b.me).toBe(1);
+    expect([a.pick.mine, a.pick.theirs]).toEqual([b.pick.theirs, b.pick.mine]);
+    // Nobody is left waiting for a match that both want.
+    if (a.stage === 'lobby' && a.pick.mine !== null) expect(a.pick.mine).not.toBe(a.pick.theirs);
   };
 
   for (let i = 1; i <= 240; i++) {

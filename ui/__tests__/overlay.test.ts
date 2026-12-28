@@ -13,7 +13,7 @@ import { friendGone, offersVisible, overlayFor, panelFor, resultAfter, roundRuns
 import type { ShellView } from '../shell/shellTypes';
 
 const ROOM: RoomView = {
-  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'match', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { mine: null, theirs: null, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const at = (link: LinkStage, r: Partial<RoomView> = {}): RoomView => ({ ...ROOM, link, ...r });

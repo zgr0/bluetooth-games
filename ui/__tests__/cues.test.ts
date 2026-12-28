@@ -21,7 +21,7 @@ const IDLE: ShellView = {
   mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null, simulated: false,
 };
 const LOBBY: RoomView = {
-  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: TICTACTOE_ID, bestOf: 3 },
+  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { mine: null, theirs: null, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const PLAYING: Phase = { kind: 'playing', round: 0 };
@@ -144,8 +144,8 @@ describe('the cues of whole matches', () => {
       expect(done(view())).toBe(true);
     };
     const play = (gameId: number, bestOf: 1 | 3) => {
-      host.send({ type: 'pick', gameId, bestOf });
-      host.send({ type: 'start' });
+      host.send({ type: 'rounds', bestOf });
+      host.send({ type: 'choose', gameId });
       until((v) => v.game?.phase.kind === 'playing', 5000);
     };
     host.send({ type: 'host' });

@@ -61,6 +61,7 @@ describe('all games', () => {
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
     for (const g of GAMES) {
       expect(g.id).toBe(g.id & 0xff);
+      expect(g.id).not.toBe(0); // on the wire: nothing chosen yet
       expect(g.version).toBe(g.version & 0xff);
       expect(gameById(g.id)).toBe(g);
     }

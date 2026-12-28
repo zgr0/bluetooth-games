@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { EndReason } from '../../framework/match/lobbyFsm';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
-import type { TttView } from '../../games/tictactoe/tictactoe';
+import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
 import { formatQr, type JoinTicket } from '../../protocol/joinTicket';
 import { createFakeWorld } from '../../transport/fake/FakeNearby';
 import { Xorshift32 } from '../../transport/fake/prng';
@@ -23,7 +23,7 @@ const IDLE: ShellView = {
   mode: 'idle', ticket: null, visible: 'no', hosts: [], problem: null, room: null, game: null, simulated: false,
 };
 const LOBBY: RoomView = {
-  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { gameId: 1, bestOf: 3 },
+  stage: 'lobby', link: 'ok', reachable: true, me: 0, peer: { nickname: 'Işıl', powerSave: false }, pick: { mine: null, theirs: null, bestOf: 3 },
   series: newSeries(3), rematch: { local: false, peer: false }, notice: null, end: null,
 };
 const inRoom = (r: Partial<RoomView> = {}): ShellView => ({ ...IDLE, mode: 'room', room: { ...LOBBY, ...r } });
@@ -742,9 +742,10 @@ function simulated(world: ShellWorld = createSimulatedWorld(1, 'typical'), arriv
     }
     until(() => at() === 'lobby');
   };
-  /** From the lobby into a round. As a guest the friend starts. */
+  /** From the lobby into a round of the first game. The simulated friend chooses it too. */
   const play = () => {
-    if (s().view.room!.me === 0) s().send({ type: 'start' });
+    until(() => !friendGone(s().view));
+    s().send({ type: 'choose', gameId: TICTACTOE_ID });
     until(() => at() === 'match' && s().view.game?.phase.kind === 'playing');
   };
   /** Play on, badly, until `done`. */
@@ -911,7 +912,7 @@ describe.each(['host', 'join'] as const)('with the simulated friend: %s, a decid
   });
 });
 
-it('with the simulated friend: in the lobby, the choice and Start go off with the socket and come back with the friend', async () => {
+it('with the simulated friend: in the lobby, the choice goes off with the socket and comes back with the friend', async () => {
   const { s, at, until, wait, enter } = simulated();
   await enter('host');
   expect(friendGone(s().view)).toBe(false);
@@ -920,15 +921,15 @@ it('with the simulated friend: in the lobby, the choice and Start go off with th
   wait(50);
   expect([s().view.room!.link, friendGone(s().view)]).toEqual(['ok', true]);
   const { pick } = s().view.room!;
-  s().send({ type: 'pick', gameId: pick.gameId, bestOf: 5 });
-  s().send({ type: 'start' });
+  s().send({ type: 'rounds', bestOf: 5 });
+  s().send({ type: 'choose', gameId: TICTACTOE_ID });
   expect(s().view.room!.pick).toEqual(pick);
   s().cutLink();
   until(() => !friendGone(s().view));
-  s().send({ type: 'pick', gameId: pick.gameId, bestOf: 5 });
-  expect(s().view.room!.pick).toEqual({ ...pick, bestOf: 5 });
-  s().send({ type: 'start' });
-  until(() => at() === 'match', 1000);
+  s().send({ type: 'rounds', bestOf: 5 });
+  s().send({ type: 'choose', gameId: TICTACTOE_ID });
+  expect(s().view.room!.pick).toEqual({ ...pick, mine: TICTACTOE_ID, bestOf: 5 });
+  until(() => at() === 'match', 3000);
 });
 
 describe('whether the lobby says that the friend is there', () => {
@@ -994,7 +995,8 @@ describe.each(['host', 'join'] as const)('with a person at the other phone: %s',
   const left = async () => {
     const x = withPerson(role);
     await x.enter(role);
-    if (role === 'join') x.friend.send({ type: 'start' });
+    x.wait(1000);
+    x.friend.send({ type: 'choose', gameId: TICTACTOE_ID });
     x.play();
     x.friend.send({ type: 'to_lobby' });
     x.until(() => x.at() === 'lobby', 1000);

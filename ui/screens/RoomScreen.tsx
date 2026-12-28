@@ -5,8 +5,8 @@ import { useStrings } from '../i18n/useStrings';
 import { isCovered } from '../shell/roomShown';
 import { useShell } from '../shell/store';
 import { Tap } from '../Tap';
+import { ChooseGameScreen } from './ChooseGameScreen';
 import { LinkOverlay } from './LinkOverlay';
-import { LobbyScreen } from './LobbyScreen';
 import { MatchScreen } from './MatchScreen';
 import { CORNER_W, TOP_BAR } from './Page';
 
@@ -20,7 +20,7 @@ export function RoomScreen({ screen }: { screen: 'lobby' | 'match' }) {
           Not collapsable, or there is a real view for it only while that is so: each
           change would move the Pong field, which then goes blank for a moment. */}
       <View style={styles.all} collapsable={false} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
-        {screen === 'lobby' ? <LobbyScreen /> : <MatchScreen />}
+        {screen === 'lobby' ? <ChooseGameScreen /> : <MatchScreen />}
       </View>
       <LinkOverlay />
       {simulated ? <SimulatedPhone /> : null}

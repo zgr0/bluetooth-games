@@ -36,6 +36,12 @@ export type RoomNotice =
   | { readonly kind: 'game_mismatch' }
   | { readonly kind: 'match_failed'; readonly reason: EndReason };
 
+/**
+ * What the two want to play next, by game id. Null: nothing chosen since the last
+ * match. Once both name the same game, its match starts. The rounds are the host's.
+ */
+export type Pick = { readonly mine: number | null; readonly theirs: number | null; readonly bestOf: BestOf };
+
 export type RoomView = {
   readonly stage: 'connecting' | 'lobby' | 'match' | 'series_over' | 'ended';
   /** How long the friend has not been heard, for the player to read. A dropped socket shows here only after 2 s. */
@@ -49,7 +55,7 @@ export type RoomView = {
   readonly reachable: boolean;
   readonly me: PlayerIndex;
   readonly peer: { readonly nickname: string; readonly powerSave: boolean } | null;
-  readonly pick: { readonly gameId: number; readonly bestOf: BestOf };
+  readonly pick: Pick;
   /** The running series, or the last one. */
   readonly series: Series;
   readonly rematch: { readonly local: boolean; readonly peer: boolean };
@@ -147,6 +153,10 @@ export class Room {
   /** u8, wraps. Number of the latest match, announced ones included. */
   private matchNo = 0;
   private opening: Opening | null = null;
+  /** Host: the guest has not answered the latest MATCH_OPEN. Also true if we have gone back to the lobby meanwhile. */
+  private answerDue = false;
+  /** Of the latest match, for the next one in its series and for a rematch. */
+  private game: AnyGameModule | null = null;
   /** This round's result is already in the series. */
   private counted = false;
   /** -1: no round is due. */
@@ -162,7 +172,7 @@ export class Room {
       reachable: false,
       me: this.me,
       peer: null,
-      pick: { gameId: cfg.games[0]?.id ?? 0, bestOf: 3 },
+      pick: { mine: null, theirs: null, bestOf: 3 },
       series: newSeries(3),
       rematch: NO_REMATCH,
       notice: null,
@@ -201,6 +211,7 @@ export class Room {
       // First, so that a game that throws cannot hide a dying link from the player.
       this.updateLink(tick);
       this.updateMatch(tick);
+      this.startIfAgreed();
     } finally {
       this.publish();
     }
@@ -235,21 +246,28 @@ export class Room {
     this.powerSave = on;
   }
 
-  /** Host, in the lobby. False if the friend could not be told; the pick then stays as it was. */
-  pickGame(gameId: number, bestOf: BestOf): boolean {
-    if (!this.hostInLobby() || !this.gameOf(gameId)) return false;
-    const { pick } = this.v;
-    if (pick.gameId === gameId && pick.bestOf === bestOf) return true;
-    if (!this.trySend(this.codec.gamePick(gameId, bestOf))) return false;
-    this.set({ pick: { gameId, bestOf } });
-    this.publish();
-    return true;
+  /**
+   * In the lobby. The match starts by itself once both have chosen the same game;
+   * until then either may choose another one. False if the friend could not be
+   * told; the choice then stays as it was.
+   */
+  chooseGame(gameId: number): boolean {
+    if (!this.canChoose() || !this.gameOf(gameId)) return false;
+    return this.pickAnew({ ...this.v.pick, mine: gameId });
   }
 
-  /** Host, in the lobby. The match begins once the friend is ready for it. */
-  startMatch(): boolean {
-    const game = this.gameOf(this.v.pick.gameId);
-    return this.hostInLobby() && game !== undefined && this.openMatch({ game, series: newSeries(this.v.pick.bestOf) });
+  /** Host, in the lobby: the length of the next series. False as for `chooseGame`. */
+  setRounds(bestOf: BestOf): boolean {
+    if (this.me !== 0 || !this.canChoose()) return false;
+    return this.pickAnew({ ...this.v.pick, bestOf });
+  }
+
+  private pickAnew(pick: Pick): boolean {
+    if (same(pick, this.v.pick)) return true;
+    if (!this.trySend(this.pickMessage(pick))) return false;
+    this.set({ pick });
+    this.publish();
+    return true;
   }
 
   /** Skips our intermission. The round begins when the friend's is over too. */
@@ -398,6 +416,11 @@ export class Room {
     return false;
   }
 
+  /** What the friend has to know of our side of `pick`. A guest has nothing to say before it has chosen. */
+  private pickMessage({ mine, bestOf }: Pick): Uint8Array {
+    return this.me === 0 ? this.codec.gamePick(mine, bestOf) : this.codec.gameChoice(mine!);
+  }
+
   private sendHello(): boolean {
     const { code, clientId, nickname } = this.cfg;
     this.toldPowerSave = this.powerSave;
@@ -439,6 +462,7 @@ export class Room {
       case RoomMsgType.MATCH_OPEN:
         return byHost;
       case RoomMsgType.MATCH_READY:
+      case RoomMsgType.GAME_CHOICE:
         return !byHost;
       case RoomMsgType.ROOM_REFUSE:
         return byHost === (m.reason !== RefuseReason.GAME_MISMATCH);
@@ -453,7 +477,7 @@ export class Room {
     if (m.type === RoomMsgType.ROOM_REFUSE && m.reason !== RefuseReason.GAME_MISMATCH) {
       return this.finish({ kind: 'refused', reason: m.reason === RefuseReason.BUSY ? 'busy' : 'wrong_code' }, false);
     }
-    const { stage, peer, rematch } = this.v;
+    const { stage, peer, rematch, pick } = this.v;
     if (!this.link.up() || peer === null) return; // nobody has said hello
 
     switch (m.type) {
@@ -464,18 +488,31 @@ export class Room {
       case RoomMsgType.GAME_PICK:
         // The first word after a reconnect, so the host is in the lobby.
         if (!this.landed && stage !== 'lobby') this.toLobby(PEER_LEFT_MATCH);
+        this.set({ pick: { ...pick, theirs: m.gameId, bestOf: m.bestOf } });
+        // On a new session the host does not know our choice any more.
+        if (!this.landed && pick.mine !== null) this.sendOrHangUp(this.pickMessage(pick));
         this.landed = true;
-        this.set({ pick: { gameId: m.gameId, bestOf: m.bestOf } });
+        return;
+
+      case RoomMsgType.GAME_CHOICE:
+        // In any stage: right behind the BYE of a guest who has left the match, it
+        // comes before we are in the lobby ourselves.
+        this.set({ pick: { ...pick, theirs: m.gameId } });
         return;
 
       case RoomMsgType.ROOM_REFUSE:
-        if (this.opening !== null) this.toLobby(GAME_MISMATCH);
+        if (!this.answerDue) return;
+        this.answerDue = false;
+        if (this.opening === null) return this.forgetTheirs();
+        this.forgetPicks();
+        this.toLobby(GAME_MISMATCH);
         return;
 
       case RoomMsgType.MATCH_OPEN: {
         this.landed = true;
-        // A pick that was lost with the old session comes back with its match.
-        this.set({ pick: { gameId: m.gameId, bestOf: m.bestOf } });
+        // The host forgets them too, whatever we make of this match. The rounds may
+        // have been lost with the old session.
+        this.set({ pick: { mine: null, theirs: null, bestOf: m.bestOf } });
         const series = newSeries(m.bestOf, [m.winsHost, m.winsGuest]);
         if (series.winner !== null) {
           this.matchNo = m.matchNo;
@@ -497,7 +534,11 @@ export class Room {
       }
 
       case RoomMsgType.MATCH_READY:
-        if (this.opening !== null && m.matchNo === this.matchNo) this.beginMatch(this.opening);
+        if (m.matchNo !== this.matchNo) return;
+        this.answerDue = false;
+        // Null: we have gone to the lobby since we announced it.
+        if (this.opening === null) this.forgetTheirs();
+        else this.beginMatch(this.opening);
         return;
 
       case RoomMsgType.SERIES_REMATCH:
@@ -525,6 +566,9 @@ export class Room {
     this.set({ stage: stage === 'connecting' ? 'lobby' : stage, peer: { nickname: m.nickname, powerSave: m.powerSave } });
     if (this.me === 1) return;
     this.friendId = m.clientId;
+    this.answerDue = false;
+    // It says its choice again. The one we know may have changed since.
+    this.forgetTheirs();
     if (this.sendHello()) this.land();
   }
 
@@ -542,11 +586,37 @@ export class Room {
   private land(): void {
     this.landed = true;
     const { stage, pick, series } = this.v;
-    if (stage === 'lobby' && this.opening === null) this.sendOrHangUp(this.codec.gamePick(pick.gameId, pick.bestOf));
-    else if (!this.openMatch(this.opening ?? { game: this.gameOf(pick.gameId)!, series })) this.hangUp();
+    if (stage === 'lobby' && this.opening === null) this.sendOrHangUp(this.pickMessage(pick));
+    else if (!this.openMatch(this.opening ?? { game: this.game!, series })) this.hangUp();
   }
 
   // --- matches -------------------------------------------------------------------------
+
+  /**
+   * Host: both want the same game. Asked on every tick, so a full channel only
+   * delays the match, and a listener of the last choice cannot get in its way.
+   * Not before the last announcement is answered: until then the guest's choice
+   * may be one that it has forgotten.
+   */
+  private startIfAgreed(): void {
+    const { mine, theirs, bestOf } = this.v.pick;
+    if (mine === null || mine !== theirs || this.me !== 0 || this.answerDue || !this.canChoose()) return;
+    this.openMatch({ game: this.gameOf(mine)!, series: newSeries(bestOf) });
+  }
+
+  /**
+   * A choice is good for one match, or the next one would start by itself as soon
+   * as both are back in the lobby. The guest forgets when MATCH_OPEN arrives and the
+   * host when the answer does, so both drop the same choices: all that were made
+   * before the guest heard of the match.
+   */
+  private forgetPicks(): void {
+    this.set({ pick: { mine: null, theirs: null, bestOf: this.v.pick.bestOf } });
+  }
+
+  private forgetTheirs(): void {
+    this.set({ pick: { ...this.v.pick, theirs: null } });
+  }
 
   /**
    * Host: announce the next match. The stage stays as it is until the guest
@@ -557,8 +627,10 @@ export class Room {
     const { bestOf, wins } = o.series;
     if (!this.trySend(this.codec.matchOpen(no, o.game.id, o.game.version, bestOf, wins[0], wins[1]))) return false;
     this.matchNo = no;
-    if (o.series.winner === null) this.opening = o;
-    else this.showResult(o.series);
+    if (o.series.winner === null) {
+      this.opening = o;
+      this.answerDue = true;
+    } else this.showResult(o.series);
     return true;
   }
 
@@ -572,8 +644,10 @@ export class Room {
     // The old port must be closed before the new match can send anything.
     this.dropMatch();
     this.opening = null;
+    this.forgetPicks();
     const port = new MatchPort(this.link.session()!, this.matchNo);
     const { game } = o;
+    this.game = game;
     const match: RoomMatch = game.realtime
       ? { kind: 'realtime', game, ctl: new RealtimeController(port, game, this.cfg.clock, { mode: 'rollback' }) }
       : { kind: 'turns', game, ctl: new MatchController(port, game, this.cfg.entropy) };
@@ -652,20 +726,21 @@ export class Room {
   }
 
   private rematchIfBoth(): void {
-    const { stage, pick, rematch, series } = this.v;
+    const { stage, rematch, series } = this.v;
     if (this.me !== 0 || stage !== 'series_over' || !rematch.local || !rematch.peer || !this.roundOver()) return;
     // Both have seen the last round end, so nobody needs the old match any more.
     // Closed now, it cannot send a BYE behind MATCH_OPEN, where the friend would
     // take it for the new match's; and a BYE from the friend, who may be leaving
     // at this moment, no longer matters: it answers MATCH_OPEN in any case.
     this.port?.close();
-    if (!this.openMatch({ game: this.gameOf(pick.gameId)!, series: newSeries(series.bestOf) })) this.hangUp();
+    if (!this.openMatch({ game: this.game!, series: newSeries(series.bestOf) })) this.hangUp();
   }
 
   // --- small helpers ---------------------------------------------------------------------
 
-  private hostInLobby(): boolean {
-    return this.me === 0 && this.v.stage === 'lobby' && this.opening === null && this.link.up();
+  /** In the lobby with the friend, and no match announced. */
+  private canChoose(): boolean {
+    return this.v.stage === 'lobby' && this.opening === null && this.settled();
   }
 
   /** The friend is there, and both know where they are. */

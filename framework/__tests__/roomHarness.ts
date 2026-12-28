@@ -125,9 +125,17 @@ export function roomPair(o: RoomPairOpts = {}) {
     runUntil(() => phases().every((p) => p === phase), maxMs);
     expect(phases()).toEqual([phase, phase]);
   };
+  /** The guest chooses, then the host chooses the same. Returns as soon as the host has announced the match. */
+  const announce = (gameId = games[0]!.id) => {
+    runUntil(() => guest.chooseGame(gameId), 2000);
+    expect(runUntil(() => host.view().pick.theirs === gameId, 5000)).toBe(true);
+    expect(host.chooseGame(gameId)).toBe(true);
+    // It takes no other choice from then on.
+    expect(runUntil(() => !host.chooseGame(gameId), 100)).toBe(true);
+  };
   /** From the lobby into the first round. */
-  const startMatch = () => {
-    expect(host.startMatch()).toBe(true);
+  const startMatch = (gameId?: number) => {
+    announce(gameId);
     reach('match');
     reachPhase('playing');
   };
@@ -143,7 +151,7 @@ export function roomPair(o: RoomPairOpts = {}) {
   };
 
   return {
-    sched, world, hostPhone, host, guest, rooms, join, bare, run, runUntil, stages, reach, phases, reachPhase, startMatch, playRound, stop,
+    sched, world, hostPhone, host, guest, rooms, join, bare, run, runUntil, stages, reach, phases, reachPhase, announce, startMatch, playRound, stop,
     link: world.link(HOST_ADDRESS, '00:02'),
   };
 }
@@ -156,7 +164,7 @@ export const inLobby = (o?: RoomPairOpts) => {
 
 export const inMatch = (o?: RoomPairOpts, bestOf: BestOf = 3) => {
   const p = inLobby(o);
-  expect(p.host.pickGame(p.host.view().pick.gameId, bestOf)).toBe(true);
+  expect(p.host.setRounds(bestOf)).toBe(true);
   p.startMatch();
   return p;
 };

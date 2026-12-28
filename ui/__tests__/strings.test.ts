@@ -167,8 +167,8 @@ describe('strings', () => {
 
   // The friend also goes to the lobby after a finished match, by turning a rematch down.
   it('does not say that a friend who is back in the lobby left the match', () => {
-    expect(strings('en').notices.peer_left_match).toBe("Your friend went back to the lobby, so you're both here.");
-    expect(strings('tr').notices.peer_left_match).toBe('Arkadaşın lobiye döndü. İkiniz de lobidesiniz.');
+    expect(strings('en').notices.peer_left_match).toBe("Your friend went back to choosing a game, so you're both here.");
+    expect(strings('tr').notices.peer_left_match).toBe('Arkadaşın oyun seçimine döndü. İkiniz de buradasınız.');
   });
 
   it('is translated: only the name of Pong is the same in both languages', () => {

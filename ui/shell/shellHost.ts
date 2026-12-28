@@ -143,11 +143,11 @@ export class ShellHost {
       case 'debug_link':
         this.world.cut?.(c.cut);
         return;
-      case 'pick':
-        room?.pickGame(c.gameId, c.bestOf);
+      case 'choose':
+        room?.chooseGame(c.gameId);
         return;
-      case 'start':
-        room?.startMatch();
+      case 'rounds':
+        room?.setRounds(c.bestOf);
         return;
       case 'move': {
         const m = room?.match();

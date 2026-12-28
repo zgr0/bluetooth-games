@@ -1,6 +1,6 @@
 # Wire format
 
-Protocol version: **5**
+Protocol version: **6**
 
 Any change to what the encoder writes must bump `PROTOCOL_VERSION`
 (`protocol/constants.ts`) and update this file in the same commit
@@ -90,8 +90,8 @@ frame per pump, so messages below are always separate frames.
 
 ```
 A (intent host)                         B (intent guest)
-  HELLO(v5, host, nonceA)  ───────►
-                           ◄───────  HELLO(v5, guest, nonceB)
+  HELLO(v6, host, nonceA)  ───────►
+                           ◄───────  HELLO(v6, guest, nonceB)
   [roles settled: A host]                [roles settled: B guest]
   WELCOME(seed)            ───────►
                            ◄───────  READY(seed)          B established
@@ -356,22 +356,24 @@ pinned by `framework/__tests__/roomMessages.test.ts`.
 | 0x40 | ROOM_HELLO     | code 4 ASCII · clientId u32 · flags u8 (bit 0: power saver) · nickLen u8 · nick UTF-8 0..24 | 11..35 | both    |
 | 0x41 | ROOM_REFUSE    | reason u8: 1 = wrong_code, 2 = busy, 3 = game_mismatch                                    | 2      | both    |
 | 0x42 | ROOM_STATUS    | flags u8 (bit 0: power saver)                                                             | 2      | both    |
-| 0x43 | GAME_PICK      | gameId u8 · bestOf u8                                                                     | 3      | host    |
+| 0x43 | GAME_PICK      | gameId u8 (0: none yet) · bestOf u8                                                       | 3      | host    |
 | 0x44 | MATCH_OPEN     | matchNo u8 · gameId u8 · gameVersion u8 · bestOf u8 · winsHost u8 · winsGuest u8          | 7      | host    |
 | 0x45 | MATCH_READY    | matchNo u8                                                                                | 2      | guest   |
 | 0x46 | SERIES_REMATCH | matchNo u8                                                                                | 2      | both    |
 | 0x47 | ROOM_BYE       | —                                                                                         | 1      | both    |
+| 0x48 | GAME_CHOICE    | gameId u8                                                                                 | 2      | guest   |
 
 A lobby message is refused if its type is unknown, its length differs from the
 table, or a field is out of range: unknown flag bits, `bestOf` not 1, 3 or 5, a
-reason outside 1..3, `nickLen` over 24, a code outside the join code alphabet
+GAME_CHOICE of game 0, a reason outside 1..3, `nickLen` over 24, a code outside the join code alphabet
 (see Advertisement and QR code), or win counts that `bestOf` cannot produce
 (more than the 1, 2 or 3 wins that decide a best of 1, 3 or 5, or both sides at
 that number).
 
 A refused message ends the room as `bad_message`, and so does one the sender's
 role may never send: GAME_PICK, MATCH_OPEN or ROOM_REFUSE (wrong_code, busy)
-from the guest, MATCH_READY or ROOM_REFUSE (game_mismatch) from the host. The
+from the guest, GAME_CHOICE, MATCH_READY or ROOM_REFUSE (game_mismatch) from the
+host. The
 receiver answers with ROOM_BYE. A legal message that comes too late is ignored.
 
 Until the host has accepted a hello, the caller may be any phone in range. An
@@ -386,6 +388,19 @@ dials again if it was in the lobby before (see Reconnecting).
 - **clientId** identifies the sending phone, not a connection. It stays the same
   when that phone connects again, so the host can tell its friend coming back
   from a stranger with the same code.
+- **Choosing the game.** In the lobby each phone says which game its player wants:
+  the host in GAME_PICK, together with the rounds, which only the host sets, and the
+  guest in GAME_CHOICE. Both may change their mind. As soon as the host knows both
+  choices and they are the same game, it sends MATCH_OPEN for it and changes
+  nothing more until the answer is there. There is no other way to start a match
+  from the lobby.
+- **A choice counts for one match.** The guest forgets both choices when it receives
+  a MATCH_OPEN. The host forgets both when the answer to it arrives, MATCH_READY or
+  ROOM_REFUSE(game_mismatch). The channel is ordered, so both forget the same ones,
+  whatever crossed on the way. A host that has gone back to the lobby since it
+  announced the match forgets the guest's choice only, and announces no other match
+  before that answer. A GAME_CHOICE may arrive while the host is still in a match,
+  right behind the guest's match BYE, and counts for the next one.
 - **matchNo** numbers the matches of a room. It wraps from 255 to 0 and is only
   ever compared for equality. MATCH_READY repeats the number of the MATCH_OPEN it
   answers. SERIES_REMATCH names the match that has just been finished, not the
@@ -423,7 +438,8 @@ as before. The host answers
 - its own ROOM_HELLO to its friend, followed by exactly one message that says
   where both phones are:
   - GAME_PICK: in the lobby. A guest that still shows a match or a result goes to
-    the lobby too.
+    the lobby too. The host has forgotten the guest's choice by then, so a guest
+    that has one answers with GAME_CHOICE.
   - MATCH_OPEN with the next matchNo: in a match, with the host's score. The
     interrupted round starts over in a new match. A match that was announced but
     not answered is announced again like this. If the wins decide the series, both
@@ -551,3 +567,4 @@ the bytes on the wire, so none required a version bump.
 | 3       | realtime games: MATCH_START gains `startAt` (8 → 12 bytes), GAME payload layout defined (inputs, acks, hashes); frames unchanged |
 | 4       | lobby messages inside RELIABLE (ROOM_HELLO, ROOM_REFUSE, ROOM_STATUS, GAME_PICK, MATCH_OPEN, MATCH_READY, SERIES_REMATCH, ROOM_BYE); frames unchanged. A v3 build would connect and never answer ROOM_HELLO, so it is refused at the handshake |
 | 5       | match messages for games with secrets: COMMITMENT, REVEAL, and the input codes for questions and answers; frames and all older messages unchanged. A v4 build would end the room over the first COMMITMENT, so it is refused at the handshake |
+| 6       | both players choose the game: GAME_CHOICE from the guest, and gameId 0 in GAME_PICK for no choice yet; the match starts when both are the same. Frames and all other messages unchanged. A v5 host would end the room over the first GAME_CHOICE, so it is refused at the handshake |

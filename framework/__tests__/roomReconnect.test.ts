@@ -396,7 +396,10 @@ describe('Room: where both land', () => {
 
   it("a realtime round ends around the cut, seen by one phone only: the host's score, once", () => {
     const play = (seed: number, bestOf: 1 | 3) => {
-      const p = inMatch({ options: 'typical', seed, games: [movers({ goal: 1 })] }, bestOf);
+      const p = inLobby({ options: 'typical', seed, games: [movers({ goal: 1 })] });
+      p.host.setRounds(bestOf);
+      p.run(300); // with these seeds, either phone is then the first to see the end often enough
+      p.startMatch();
       const bots = PHONES.map((i) => holdBot(seed * 10 + i));
       const total = (r: Room) => r.view().series.wins[0] + r.view().series.wins[1];
       /** Plays on, 1 ms at a time, until `done`. */
@@ -568,7 +571,7 @@ describe('Room: where both land', () => {
       for (let at = 0; at <= 120; at += 4) {
         const p = from === 'lobby' ? inLobby() : seriesOver();
         p.run(300);
-        if (from === 'lobby') p.host.startMatch();
+        if (from === 'lobby') p.announce();
         else {
           p.guest.rematchSeries();
           p.run(200);
@@ -584,26 +587,120 @@ describe('Room: where both land', () => {
     }
   });
 
-  it("cut in the lobby: back in the lobby with the host's pick", () => {
+  it('cut in the lobby: back in the lobby with both choices, also those the friend had not heard of', () => {
     const p = inLobby({ games: [oneMove(), oneMove({ id: 7 })] });
-    expect(p.host.pickGame(7, 5)).toBe(true);
-    p.link.cut(); // the guest has not heard of it
+    p.run(500);
+    expect([p.host.setRounds(5), p.host.chooseGame(7), p.guest.chooseGame(0xe1)]).toEqual([true, true, true]);
+    p.link.cut();
     p.run(1000);
-    expect(p.guest.view().pick).toEqual({ gameId: 0xe1, bestOf: 3 });
+    expect(p.rooms.map((r) => r.view().pick)).toEqual([{ mine: 7, theirs: null, bestOf: 5 }, { mine: 0xe1, theirs: null, bestOf: 3 }]);
     p.link.restore();
     together(p);
     expect(p.stages()).toEqual(['lobby', 'lobby']);
     expect(notices(p)).toEqual([null, null]);
-    for (const r of p.rooms) expect(r.view().pick).toEqual({ gameId: 7, bestOf: 5 });
+    expect(p.rooms.map((r) => r.view().pick)).toEqual([{ mine: 7, theirs: 0xe1, bestOf: 5 }, { mine: 0xe1, theirs: 7, bestOf: 5 }]);
   });
 
-  it('a pick and a start the guest never heard of arrive with the match', () => {
+  it('the same choice made on both phones just before a cut starts the match after it', () => {
     const p = inLobby({ games: [oneMove(), oneMove({ id: 7 })] });
-    p.host.pickGame(7, 5);
-    p.host.startMatch();
+    p.run(500);
+    for (const r of p.rooms) expect(r.chooseGame(7)).toBe(true);
+    cutFor(p, 300);
+    p.reach('match');
+    p.reachPhase('playing');
+    for (const r of p.rooms) expect(r.match()!.game.id).toBe(7);
+  });
+
+  it('the host does not start by a choice from before the cut that the guest has changed since', () => {
+    // The guest's change is lost with the link. After it, only what it says anew counts.
+    const p = inLobby({ games: [oneMove(), oneMove({ id: 7 })] });
+    p.run(500);
+    p.guest.chooseGame(7);
+    p.run(300);
+    p.guest.chooseGame(0xe1);
+    p.link.cut();
+    p.run(1000);
+    expect(p.host.view().pick.theirs).toBe(7);
+    p.link.restore();
+    expect(p.runUntil(() => p.host.chooseGame(7), 8000)).toBe(true); // in the tick in which it can
+    p.run(1500);
+    expect(p.stages()).toEqual(['lobby', 'lobby']);
+    expect(p.host.view().pick).toEqual({ mine: 7, theirs: 0xe1, bestOf: 3 });
+  });
+
+  it('a choice that the host answers with the result of the last match is forgotten by both', () => {
+    // Without a match, or the guest would wait for the host to hear of its goodbye.
+    const p = decidedByHost();
+    p.link.setOptions({ dropRate: 1 }); // the host hears of neither
+    p.guest.backToLobby();
+    expect(p.guest.chooseGame(0xe1)).toBe(true);
+    p.run(50);
+    p.link.setOptions({ dropRate: 0 });
+    cutFor(p, 300);
+    expect(p.stages()).toEqual(['series_over', 'series_over']);
+    p.guest.backToLobby();
+    p.reach('lobby');
+    p.run(300);
+    expect(p.rooms.map((r) => r.view().pick)).toEqual([0, 1].map(() => ({ mine: null, theirs: null, bestOf: 1 })));
+    p.startMatch(); // the guest can choose the same again
+  });
+
+  it('a choice from before a rematch that the host has taken back starts nothing', () => {
+    const p = decidedByHost();
+    p.link.setOptions({ rttMs: 200 });
+    p.guest.rematchSeries();
+    p.run(300);
+    p.host.rematchSeries(); // MATCH_OPEN is on its way
+    p.run(20);
+    p.guest.backToLobby();
+    expect(p.guest.chooseGame(0xe1)).toBe(true);
+    // The guest will forget this choice when MATCH_OPEN arrives. Until its answer is here, the host cannot know.
+    expect(p.runUntil(() => p.host.view().pick.theirs === 0xe1, 200)).toBe(true);
+    p.host.backToLobby();
+    expect(p.host.chooseGame(0xe1)).toBe(true);
+    p.run(3000);
+    expect(p.stages()).toEqual(['lobby', 'lobby']);
+    expect(p.rooms.map((r) => r.view().pick)).toEqual([{ mine: 0xe1, theirs: null, bestOf: 1 }, { mine: null, theirs: 0xe1, bestOf: 1 }]);
+    p.guest.chooseGame(0xe1);
+    p.reach('match');
+  });
+
+  it('a rematch taken back whose answer is lost in a cut does not block the next match', () => {
+    const p = decidedByHost();
+    p.link.setOptions({ rttMs: 200 });
+    p.guest.rematchSeries();
+    p.run(300);
+    p.host.rematchSeries();
+    p.run(20);
+    p.host.backToLobby();
+    p.link.setOptions({ rttMs: 30 });
+    cutFor(p, 300); // before MATCH_READY could arrive
+    expect(p.stages()).toEqual(['lobby', 'lobby']);
+    p.startMatch();
+  });
+
+  it('after a reconnect a match and its rematch are still of the game that both chose', () => {
+    const p = inLobby({ games: [oneMove(), oneMove({ id: 7 })] });
+    p.host.setRounds(1);
+    p.startMatch(7);
     cutFor(p, 300);
     p.reachPhase('playing');
-    for (const r of p.rooms) expect(r.view()).toMatchObject({ pick: { gameId: 7, bestOf: 5 }, series: { bestOf: 5 } });
+    expect(p.rooms.map((r) => r.match()!.game.id)).toEqual([7, 7]);
+    p.playRound(0);
+    p.reach('series_over');
+    cutFor(p, 300);
+    for (const r of p.rooms) expect(r.rematchSeries()).toBe(true);
+    p.reach('match');
+    expect(p.rooms.map((r) => r.match()!.game.id)).toEqual([7, 7]);
+  });
+
+  it('rounds and a match the guest never heard of arrive with the match', () => {
+    const p = inLobby();
+    p.host.setRounds(5);
+    p.announce();
+    cutFor(p, 300);
+    p.reachPhase('playing');
+    for (const r of p.rooms) expect(r.view()).toMatchObject({ pick: { mine: null, theirs: null, bestOf: 5 }, series: { bestOf: 5 } });
   });
 
   it('back to lobby, and the friend was never told: the host decides', () => {
@@ -673,7 +770,7 @@ describe('Room: commands while the link is down', () => {
       for (const r of p.rooms) {
         const v = r.view();
         r.backToLobby();
-        expect([r.pickGame(0xe1, 5), r.startMatch(), r.nextRound(), r.rematchSeries()], name).toEqual([false, false, false, false]);
+        expect([r.chooseGame(0xe1), r.setRounds(5), r.nextRound(), r.rematchSeries()], name).toEqual([false, false, false, false]);
         expect(r.view(), name).toBe(v);
       }
       const stages = p.stages();
@@ -694,7 +791,7 @@ describe('Room: commands while the link is down', () => {
       const v = p.host.view();
       p.host.backToLobby();
       p.host.setPowerSave(true);
-      expect([p.host.pickGame(0xe1, 5), p.host.startMatch(), p.host.nextRound(), p.host.rematchSeries()]).toEqual([false, false, false, false]);
+      expect([p.host.chooseGame(0xe1), p.host.setRounds(5), p.host.nextRound(), p.host.rematchSeries()]).toEqual([false, false, false, false]);
       expect(p.host.view()).toBe(v);
       p.run(500);
       expect(heard).toEqual([]);
@@ -1015,11 +1112,12 @@ describe('Room: other phones during the wait', () => {
     ['a goodbye', lobby.bye().slice()],
     ['a goodbye to a match', new MessageCodec().bye(0).slice()],
     ['a message its role may never send', lobby.gamePick(0xe1, 1).slice()],
+    ['a choice of game', lobby.gameChoice(0xe1).slice()],
     ['a refusal of the announced match', lobby.refuse(RefuseReason.GAME_MISMATCH).slice()],
     ['a rematch wish', lobby.seriesRematch(1).slice()],
     ['nothing', null],
   ])('%s from a stranger changes nothing', (_name, bytes) => {
-    for (const make of [() => inMatch(), () => seriesOver(), () => decidedByHost(), () => { const q = inLobby(); q.host.startMatch(); return q; }]) {
+    for (const make of [() => inMatch(), () => seriesOver(), () => decidedByHost(), () => { const q = inLobby(); q.announce(); return q; }]) {
       const { p, friendGetsIn } = waiting(make);
       const v = p.host.view();
       const s = p.bare(5, 'guest');

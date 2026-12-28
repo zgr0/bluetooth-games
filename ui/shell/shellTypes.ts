@@ -8,9 +8,12 @@ import type { Nearby, NearbyErrorKind } from '../../transport/Nearby';
 
 /** What the screens can ask for. Plain data: it crosses threads. A command that makes no sense right now is ignored. */
 export type ShellCommand =
-  | { readonly type: 'host' | 'make_visible' | 'scan' | 'stop' | 'start' | 'next_round' | 'rematch' | 'to_lobby' | 'retry' | 'leave' }
+  | { readonly type: 'host' | 'make_visible' | 'scan' | 'stop' | 'next_round' | 'rematch' | 'to_lobby' | 'retry' | 'leave' }
   | { readonly type: 'join'; readonly ticket: JoinTicket }
-  | { readonly type: 'pick'; readonly gameId: number; readonly bestOf: BestOf }
+  /** In the lobby. The match starts once both players have chosen the same game. */
+  | { readonly type: 'choose'; readonly gameId: number }
+  /** Host, in the lobby. */
+  | { readonly type: 'rounds'; readonly bestOf: BestOf }
   /** A turn-based move, as the game's own intent. Realtime games read the finger instead. */
   | { readonly type: 'move'; readonly intent: unknown }
   /** What the player hides in this round, as the game's own secret. Only the first one counts. */

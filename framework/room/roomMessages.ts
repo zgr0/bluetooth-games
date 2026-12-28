@@ -21,6 +21,7 @@ export const RoomMsgType = {
   MATCH_READY: 0x45,
   SERIES_REMATCH: 0x46,
   ROOM_BYE: 0x47,
+  GAME_CHOICE: 0x48,
 } as const;
 
 export const RefuseReason = { WRONG_CODE: 1, BUSY: 2, GAME_MISMATCH: 3 } as const;
@@ -36,7 +37,8 @@ export type RoomMsg =
     }
   | { readonly type: typeof RoomMsgType.ROOM_REFUSE; readonly reason: RefuseReasonId }
   | { readonly type: typeof RoomMsgType.ROOM_STATUS; readonly powerSave: boolean }
-  | { readonly type: typeof RoomMsgType.GAME_PICK; readonly gameId: number; readonly bestOf: BestOf }
+  /** The host's choice, null for none yet, and the length of the series. */
+  | { readonly type: typeof RoomMsgType.GAME_PICK; readonly gameId: number | null; readonly bestOf: BestOf }
   | {
       readonly type: typeof RoomMsgType.MATCH_OPEN;
       readonly matchNo: number;
@@ -48,7 +50,9 @@ export type RoomMsg =
     }
   | { readonly type: typeof RoomMsgType.MATCH_READY; readonly matchNo: number }
   | { readonly type: typeof RoomMsgType.SERIES_REMATCH; readonly matchNo: number }
-  | { readonly type: typeof RoomMsgType.ROOM_BYE };
+  | { readonly type: typeof RoomMsgType.ROOM_BYE }
+  /** The guest's choice. */
+  | { readonly type: typeof RoomMsgType.GAME_CHOICE; readonly gameId: number };
 
 const NICK_BYTES = 24;
 /** ROOM_HELLO up to the nickname: type, code, clientId, flags, nickLen. */
@@ -56,6 +60,8 @@ const HELLO_HEAD = 11;
 const MAX_MSG = HELLO_HEAD + NICK_BYTES;
 const FLAG_POWER_SAVE = 1;
 const CODE_LENGTH = 4;
+/** In place of a game id: nothing chosen yet. */
+const NO_GAME = 0;
 
 /** Lobby and match messages share one channel; the first byte tells them apart. */
 export function isRoomMessage(firstByte: number): boolean {
@@ -102,8 +108,12 @@ export class RoomCodec {
     return this.put(RoomMsgType.ROOM_STATUS, powerSave ? FLAG_POWER_SAVE : 0);
   }
 
-  gamePick(gameId: number, bestOf: BestOf): Uint8Array {
-    return this.put(RoomMsgType.GAME_PICK, gameId, bestOf);
+  gamePick(gameId: number | null, bestOf: BestOf): Uint8Array {
+    return this.put(RoomMsgType.GAME_PICK, gameId ?? NO_GAME, bestOf);
+  }
+
+  gameChoice(gameId: number): Uint8Array {
+    return this.put(RoomMsgType.GAME_CHOICE, gameId);
   }
 
   matchOpen(matchNo: number, gameId: number, gameVersion: number, bestOf: BestOf, winsHost: number, winsGuest: number): Uint8Array {
@@ -163,7 +173,7 @@ export class RoomCodec {
       case RoomMsgType.GAME_PICK: {
         const bestOf = b[2]!;
         if (length !== 3 || !isBestOf(bestOf)) return null;
-        return { type: RoomMsgType.GAME_PICK, gameId: b[1]!, bestOf };
+        return { type: RoomMsgType.GAME_PICK, gameId: b[1] === NO_GAME ? null : b[1]!, bestOf };
       }
       case RoomMsgType.MATCH_OPEN: {
         const bestOf = b[4]!;
@@ -180,6 +190,8 @@ export class RoomCodec {
         return length === 2 ? { type: RoomMsgType.SERIES_REMATCH, matchNo: b[1]! } : null;
       case RoomMsgType.ROOM_BYE:
         return length === 1 ? { type: RoomMsgType.ROOM_BYE } : null;
+      case RoomMsgType.GAME_CHOICE:
+        return length === 2 && b[1] !== NO_GAME ? { type: RoomMsgType.GAME_CHOICE, gameId: b[1]! } : null;
       default:
         return null;
     }

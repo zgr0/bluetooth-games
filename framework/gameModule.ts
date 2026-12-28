@@ -50,7 +50,7 @@ export function roundWinner(r: GameResult): PlayerIndex | null {
 
 /** What both kinds of game have in common. */
 interface GameBase<S, I> {
-  /** u8, sent in MATCH_START so both phones agree on what they are playing. */
+  /** 1..255, sent in MATCH_START so both phones agree on what they are playing. In the lobby messages 0 means no game. */
   readonly id: number;
   /** u8. Bump on any rules change: peers on different rules refuse each other. */
   readonly version: number;
