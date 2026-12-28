@@ -306,8 +306,7 @@ Pong and checks that metric lines arrive (`-- --game ttt` for tic-tac-toe,
 `-- --thread js` and `-- --load` to compare threads). Metro must be
 running. It prints each touch as an adb command. It cannot see the ball, so it
 usually loses. Before every touch it checks that the app is in front, and stops
-if it is not. Since it goes through the new home screen it has only been tried
-against a pretend phone, not on a device.
+if it is not. It has been tried on the emulator with both games, not on a phone.
 Add `-- --install` to install the APK first, or `-- --serial <serial>` for one phone.
 
 ## Running the simulation
