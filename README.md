@@ -8,25 +8,31 @@ Bluetooth Classic **RFCOMM** carries the game data (~20–40 ms round trip).
 BLE is only used to find the other phone. iOS is out of scope, because it
 cannot do RFCOMM.
 
-## Status (v0.1.0, wire protocol v3)
+## Status (v0.1.0, wire protocol v4)
+
+**Two real phones cannot play each other yet.** The native Bluetooth module is
+not there. It is written down as a proposal, with the code and a checklist for
+two phones: [`docs/proposals/bluetooth-module.md`](docs/proposals/bluetooth-module.md).
+Until it is applied, your friend is simulated and runs inside your own app.
 
 | Layer | State |
 |---|---|
-| `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. |
-| `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, and a 60 Hz send loop that coalesces writes. |
-| `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, rematch, graceful leave, FNV-1a state hashing, replay harness, metrics line. |
+| `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
+| `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
+| `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
 | `games/` | Tic-tac-toe (turn-based) and Pong (realtime, first to 7). |
-| `ui/` | Demo screen: you play Pong or tic-tac-toe against a simulated second phone (see below), plus the messages shown when a match ends. Pong is drawn with Skia and runs on its own worker thread. |
-| `native/` (Kotlin RFCOMM module) | **Not written yet.** |
+| `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
+| `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
-**What this means in practice:** everything above the radio runs and is
-tested on this machine against `FakeTransport`. On a phone, the app runs a
-**demo**. You play Pong or tic-tac-toe as the host against a simulated second phone
-that runs inside the same app, linked by `FakeTransport` with a latency
-profile you choose. Everything between the two players is the real stack:
-handshake, framing, reliable channel, keepalives, 60 Hz tick loop, and the
-turn or rollback loop. Only the radio is fake. Two real phones cannot play each other until
-the native Bluetooth module exists.
+**What has been tried:** everything between the radio and the screens is tested on
+this machine against `FakeTransport`. The screens have no tests of their own. They
+were looked at on one Android emulator (API 37, dev build), with the simulated
+friend. **Nothing has run on two phones**, and no part of the app has used a real
+Bluetooth link.
+
+Between you and the simulated friend is the real stack: join code, handshake,
+framing, reliable channel, keepalives, 60 Hz tick loop, room, and the turn or
+rollback loop. Only the radio, the clock and the person are fake.
 
 ## Dependencies
 
@@ -47,13 +53,27 @@ simulations.
 
 Runtime:
 
-| Package | Version |
-|---|---|
-| `expo` | ~58.1.2 |
-| `expo-dev-client` | ~58.0.22 |
-| `expo-status-bar` | ~58.0.6 |
-| `react` | 19.3.0 |
-| `react-native` | 0.88.2 |
+| Package | Version | What it is for |
+|---|---|---|
+| `expo` | ~58.1.2 | build and native modules |
+| `expo-dev-client` | ~58.0.22 | the dev build |
+| `react`, `react-native` | 19.3.0, 0.88.2 | the screens |
+| `@shopify/react-native-skia` | 2.14.0 | draws Pong |
+| `react-native-reanimated` | 4.7.1 | animations on the UI thread |
+| `react-native-worklets` | 0.13.3 | the worker thread the games run on |
+| `zustand` | ^5.1.1 | which screen is shown, and what is on it |
+| `react-native-mmkv` | ^4.3.2 | keeps the nickname, language, sound and vibration |
+| `react-native-nitro-modules` | ^0.37.2 | MMKV 4 does not work without it |
+| `expo-camera` | ~58.0.15 | scans the host's QR code |
+| `qrcode-generator` | ^2.0.4 | makes that QR code |
+| `expo-audio` | ~58.0.12 | sounds |
+| `expo-haptics` | ~58.0.8 | vibration |
+| `expo-localization` | ~58.0.5 | the phone's language |
+| `expo-battery` | ~58.0.4 | tells whether the battery saver is on |
+| `expo-status-bar` | ~58.0.6 | dark or light status bar |
+
+`expo-camera` and `expo-audio` can also record. `app.json` switches that off, so
+the app does not ask for the microphone.
 
 Dev:
 
@@ -66,13 +86,6 @@ Dev:
 | `eslint-config-expo` | ^58.0.4 |
 | `@types/react` | ~19.3.0 |
 
-| `@shopify/react-native-skia` | 2.14.0 |
-| `react-native-reanimated` | 4.7.1 |
-| `react-native-worklets` | 0.13.3 |
-
-These are planned (see `CLAUDE.md`) but **not installed yet**: Zustand (UI
-state), MMKV (storage).
-
 ## Setup
 
 ```bash
@@ -84,7 +97,7 @@ npm install
 Check that the setup works:
 
 ```bash
-npm test             # full suite, ~2 s
+npm test             # full suite, under 10 s
 npm run typecheck
 npm run lint
 ```
@@ -132,6 +145,14 @@ The `android/` folder is generated and is not committed. Rebuild the dev
 build only when native dependencies or `app.json` change. JavaScript changes
 never need a rebuild.
 
+A dev build from before the app shell lacks the new native packages and has to be
+rebuilt once. `app.json` has changed too, so generate `android/` again first:
+
+```powershell
+npx expo prebuild --platform android
+npx expo run:android
+```
+
 ### 2. Every time: start Metro and scan
 
 ```powershell
@@ -142,7 +163,7 @@ npm start
 2. Open **Bluetooth Games** on the phone. The dev launcher lists the servers
    it finds on the network; tap yours, or scan the terminal's QR code with
    the phone's camera.
-3. The demo loads. Saving a file reloads it on the phone.
+3. The home screen loads. Saving a file reloads the app on the phone.
 
 The phone and the PC must be on the **same Wi-Fi**, and Windows Firewall must
 allow Node.js on private networks (port 8081). If the network blocks this,
@@ -154,7 +175,68 @@ adb reverse tcp:8081 tcp:8081
 
 Then in the dev launcher, enter `http://localhost:8081`.
 
+**Before you stop Metro** after using `adb reverse` (`npm run tap` uses it too),
+close the app and remove the tunnel:
+
+```powershell
+adb shell am force-stop com.btgames.app
+adb reverse --remove tcp:8081
+```
+
+Otherwise the app keeps calling Metro through the tunnel, and adb can hang.
+
+## The app
+
+1. **Home:** your name, the language, sound and vibration. The language follows
+   the phone until you choose one.
+2. **Host a game** shows a 4-character code and a QR code. **Join a game** lists
+   the games nearby, or scans the QR code.
+3. **Lobby:** the host picks the game and one round, best of 3 or best of 5. The
+   guest sees the choice. A note says when either phone has its battery saver on.
+4. **Match:** draws do not count. After a round the next one starts by itself
+   after 3 s. After the match: rematch, or back to the lobby.
+5. **Leave** in a match goes back to the lobby with your friend. **Leave** in the
+   lobby, or while the friend cannot be reached, goes home. During a round,
+   Android's back has to be pressed twice, because a slide of the thumb can be
+   taken for it.
+
+When the link drops, the app redials by itself:
+
+| Nothing heard for | You see |
+|---|---|
+| 2 s | "Hold on…" over the frozen game |
+| 5 s | "Reconnecting", with a Leave button. The score is kept, and a broken-off round starts again. |
+| 30 s | "Couldn't reconnect": Try again or Leave |
+
+Before each of Android's own dialogs, a page of the app says why it comes. Today
+only the camera dialog is real. The app does not declare the Bluetooth
+permissions yet, so with the simulated friend those pages lead straight on.
+
+### The simulated friend
+
+It is called Robot, and it has a whole phone of its own inside your app: its own
+radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
+
+- **You host:** it joins after a few seconds.
+- **You join:** it hosts, so tap Robot in the list. It starts a best of 3 by
+  itself after about 3 s, first tic-tac-toe, then Pong, and so on in turn.
+- It always wants the next round and a rematch, and it never leaves first.
+- It has no screen, so there is no QR code of its to scan.
+
+**Cut link**, at the top right in the lobby and in a match, takes the radio link
+away. Press it again to give it back. That is how to see the three stages above.
+In a dev build the round tools button can lie over it: drag that away.
+
+`ui/shell/world.ts` is the one place that says the friend is simulated. Switching
+`SIMULATED` off there does not make the friend real: that takes the code in the
+proposal.
+
 ### The demo screen
+
+For debugging: it shows the link's numbers and lets you choose the latency.
+**Press and hold the title on the home screen** to open it. Android's back
+closes it. It has its own simulated phone, without a lobby, and is in English
+only.
 
 - The two tabs at the top pick the game.
 - **Pong:** drag on the field, your paddle is the blue one at the bottom. First
@@ -194,8 +276,10 @@ screen and back).
 
 ### The worker thread
 
-`ui/worker/` runs Pong on its own thread (react-native-worklets, Bundle Mode).
-Tic-tac-toe still runs on the JS thread.
+`ui/worker/` runs the games on threads of their own (react-native-worklets, Bundle
+Mode). One is for the app: the search for the friend, the room and its matches.
+It lives as long as the app does, so the keepalives do not wait for a busy
+screen. The other is for the Pong demo. The tic-tac-toe demo runs on the JS thread.
 
 - Only files in `ui/worker/` may import our modules inside a worklet
   (`babel.config.js`). `ui/__tests__/workletImports.test.ts` checks that they do.
@@ -215,11 +299,15 @@ adb -s <serial> install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s <serial> logcat -s BTGAME:V
 ```
 
-`npm run tap` plays one round of Pong on every attached phone at once and checks
-that metric lines arrive (`-- --game ttt` for tic-tac-toe, `-- --thread js` and
-`-- --load` to compare threads). Metro must be
+The two phones do not play each other yet: each has its own simulated friend.
+
+`npm run tap` opens the demo on every attached phone at once, plays one round of
+Pong and checks that metric lines arrive (`-- --game ttt` for tic-tac-toe,
+`-- --thread js` and `-- --load` to compare threads). Metro must be
 running. It prints each touch as an adb command. It cannot see the ball, so it
-usually loses.
+usually loses. Before every touch it checks that the app is in front, and stops
+if it is not. Since it goes through the new home screen it has only been tried
+against a pretend phone, not on a device.
 Add `-- --install` to install the APK first, or `-- --serial <serial>` for one phone.
 
 ## Running the simulation
@@ -261,6 +349,17 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 The 10,000-tick acceptance match (150 ms, 2 % loss, reorder) and an 18-minute
 match across the 16-bit tick wrap are in
 `framework/__tests__/rollback.acceptance.test.ts`, which runs in `npm test`.
+
+### Rooms and the shell
+
+These are not part of the determinism suite, but run in `npm test`:
+
+| File | What it simulates |
+|---|---|
+| `framework/__tests__/room.test.ts` | Two rooms over `FakeTransport`: lobby, matches, series, rematch, leaving, and strangers who call. |
+| `framework/__tests__/roomReconnect.test.ts` | The link drops in the lobby, in a round, between rounds and at the end of a series. Both phones must go on with the same score. |
+| `framework/__tests__/joinFlow.test.ts` | From the code to the right host, among phones with the same name and phones that do not answer. |
+| `ui/__tests__/shellHost.test.ts`, `screenFor.test.ts` | The app without its screens, played against the simulated friend. |
 
 ### Realtime matches: rollback and input delay
 
@@ -355,23 +454,42 @@ rules or the serializer changed: bump the game's `version`.
 ## Architecture
 
 ```
-transport/   byte-stream link: Transport interface, FakeTransport (+ native RFCOMM, later)
-protocol/    framing, binary codec, handshake, reliable channel, RTT/clock sync, ProtocolSession
-framework/   GameModule, fixed point, TickLoop, metrics, sim/ (PRNG, hash, replay, rollback), match/ (lifecycle, turn loop, realtime loop, messages)
+transport/   byte-stream link (Transport), finding phones (Nearby), and a fake of each in fake/
+protocol/    framing, binary codec, handshake, reliable channel, RTT/clock sync, ProtocolSession, join ticket
+framework/   GameModule, fixed point, TickLoop, metrics
+  sim/         PRNG, hash, replay, rollback
+  match/       one match: lifecycle, turn loop, realtime loop, messages
+  room/        the link to the friend: joining, lobby, series, reconnecting
 games/       one folder per game, pure reducers; registry.ts lists them
-ui/          App.tsx, DemoScreen.tsx + one *Demo.tsx per game + demo/ (player vs simulated phone), hud/, end-of-match messages
+ui/          App.tsx picks the screen
+  shell/       ShellHost, the store, the simulated friend
+  screens/     one file per screen, and what lies over them
+  games/       the two boards
+  worker/      the shell and the Pong demo on their own threads
+  i18n/        every text, in English and Turkish
+  permissions/ settings/ feedback/   what to ask Android, what is saved, sounds and vibration
+  demo/ hud/ pong/                   the demo's matches, the debug numbers, drawing Pong
 modules/     local Expo modules: btgame-log writes to logcat under the BTGAME tag
-docs/        wire-format.md: every byte on the wire
+scripts/     bench, tap, and the script that makes the sounds
+docs/        wire-format.md: every byte on the wire; proposals/; superpowers/: designs and plans
 ```
 
+A `Room` (`framework/room/`) is the link to one friend. It outlives single
+sessions and matches: it holds the lobby and the score, opens each match, and
+redials when the link drops. `ShellHost` (`ui/shell/`) puts the search for the
+friend and the room behind plain commands and views, so it does not know which
+thread it is on or whether the radio is real. The screens only send commands and
+draw views. The store (Zustand) stands between the two and decides which screen
+is shown.
+
 Imports only go one way: **games → framework → protocol → transport**. ESLint
-enforces this.
+enforces this. A room gets its games passed in.
 
 The game code is deterministic: integer math only, no `Math.random`, no wall
 clock, and no iteration whose order can change. The rules, and the reasons
 behind them, are in [`CLAUDE.md`](CLAUDE.md). The wire format, including the
-match messages added in v2 and the realtime inputs added in v3, is in
-[`docs/wire-format.md`](docs/wire-format.md). Any change to the bytes on the
+match messages added in v2, the realtime inputs added in v3 and the lobby
+messages added in v4, is in [`docs/wire-format.md`](docs/wire-format.md). Any change to the bytes on the
 wire must bump `PROTOCOL_VERSION`.
 
 ## All commands
@@ -387,5 +505,5 @@ npx expo run:android            # build + install the dev build on a USB-connect
 npm start                       # Metro for the dev build: scan the QR code with it
 npm run bench                   # parse BTGAME_METRIC lines from attached devices via adb
 npm run bench -- --file log.txt # same, from a saved logcat dump
-npm run tap                     # play one round on every attached device
+npm run tap                     # play one round of the demo on every attached device
 ```
