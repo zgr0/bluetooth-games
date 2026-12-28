@@ -77,7 +77,7 @@ export type RoomConfig = {
 };
 
 export type RoomMatch =
-  | { readonly kind: 'turns'; readonly game: AnyGameModule; readonly ctl: MatchController<any, any, any> }
+  | { readonly kind: 'turns'; readonly game: AnyGameModule; readonly ctl: MatchController<any, any, any, any> }
   | { readonly kind: 'realtime'; readonly game: AnyGameModule; readonly ctl: RealtimeController<any, any> };
 
 type Listener = { readonly tell: (v: RoomView) => void };

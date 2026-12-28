@@ -55,7 +55,10 @@ export function whatIsShown({ route, view, attempt, result, powerSave }: Shown):
     // The way out of a decided match says one of two things. That another button has
     // stopped working, or works again, is no reason to hold a tap back.
     const leaves = panel === 'decided' && friendGone(view);
-    const rest = screen === 'match' ? [panel, leaves] : [room.notice?.kind, powerSave, room.peer?.powerSave];
+    // Before a round with secrets there is a page of its own, and another one to wait on.
+    const secret = view.game?.secret;
+    const hiding = secret?.stage === 'commit' && (secret.ready ? 'waiting' : 'hiding');
+    const rest = screen === 'match' ? [panel, leaves, hiding] : [room.notice?.kind, powerSave, room.peer?.powerSave];
     return [screen, ...overlay, ...rest].join();
   }
   const page = screen === 'primer' && typeof route !== 'string' ? `${route.primer} ${route.step}` : '';

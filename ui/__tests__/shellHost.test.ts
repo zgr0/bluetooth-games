@@ -4,6 +4,9 @@ import { linkStage } from '../../framework/room/linkStage';
 import { REDIAL_MS, Room } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
 import { PONG_ID } from '../../games/pong/pong';
+import { seaBot } from '../../games/seabattle/bot';
+import { cellsOf, randomFleet, SHIPS, type Fleet } from '../../games/seabattle/fleet';
+import { SEABATTLE_ID, type SeaView } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
 import { decodeAdvert, encodeAdvert, hashName, newJoinCode, type JoinTicket } from '../../protocol/joinTicket';
 import { Xorshift32 } from '../../transport/fake/prng';
@@ -57,6 +60,19 @@ const tapper = (s: Screens) => () => {
   const { game, room } = s.view();
   const board = game?.board as TttView | null | undefined;
   if (room?.stage === 'match' && playing(s.view()) && board?.isMyTurn) s.send({ type: 'move', intent: { cell: board.cells.indexOf('') } });
+};
+
+/** A player of Sea Battle: another random fleet in every round, then a shot whenever it can. */
+const captain = (s: Screens, seed = 1) => {
+  const bot = seaBot(seed);
+  let fleets = 1000 * seed;
+  return () => {
+    const { game } = s.view();
+    if (game?.secret == null || !playing(s.view())) return;
+    const view = game.board as SeaView;
+    if (game.secret.stage === 'commit' && !game.secret.ready) s.send({ type: 'commit', secret: randomFleet(++fleets) });
+    else if (game.secret.stage === 'play' && view.isMyTurn && view.open < 0) s.send({ type: 'move', intent: { cell: bot(view) } });
+  };
 };
 
 /** A radio that takes `ms` to notice that a link was closed. */
@@ -408,6 +424,58 @@ describe('playing', () => {
     expect(s.view().room!.series.wins).toEqual([0, 0]);
   });
 
+  it.each([
+    ['host', hosting],
+    ['guest', joined],
+  ] as const)('a best of 3 of sea battle plays to series_over as the %s, and nobody sees the friend’s fleet early', (_, meet) => {
+    const s = meet();
+    if (s.view().room!.me === 0) start(s, SEABATTLE_ID);
+    else {
+      for (const id of [TICTACTOE_ID, PONG_ID]) {
+        s.until('the match before', (v) => playing(v) && v.game!.gameId === id, 8000);
+        s.send('to_lobby');
+      }
+      s.until('sea battle', (v) => playing(v) && v.game!.gameId === SEABATTLE_ID, 8000);
+    }
+    expect(s.view().game).toMatchObject({ secret: { stage: 'commit', ready: false, friendReady: false, theirs: null }, board: { fleet: null } });
+    s.until('the friend has placed its ships', (v) => v.game!.secret!.friendReady, 3000);
+    expect(s.view().game!.secret!.stage).toBe('commit'); // it waits for us, however long that takes
+
+    const from = s.views.length;
+    s.until('series_over', stage('series_over'), 1_200_000, captain(s));
+    const rounds = s.views.slice(from).filter((v) => v.game?.phase.kind === 'round_over' && v.game.secret?.theirs);
+    expect(rounds.length).toBeGreaterThan(0);
+    for (const v of s.views) {
+      const { phase, secret } = v.game ?? {};
+      if (phase?.kind === 'playing' && secret) expect(secret.theirs).toBeNull();
+      if (phase?.kind === 'round_over') expect(phase.result.kind).toBe('win');
+    }
+    // What we know by then fits what the friend had hidden.
+    const { board, secret } = rounds.at(-1)!.game!;
+    const theirs = secret!.theirs as Fleet;
+    const ships = SHIPS.flatMap((_ship, i) => cellsOf(theirs, i));
+    (board as SeaView).target.forEach((mark, cell) => {
+      if (mark !== '') expect(ships.includes(cell), `${cell} ${mark}`).toBe(mark === 'hit' || mark === 'sunk');
+    });
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it('a fleet counts once, and only in a round that waits for one', () => {
+    const s = hosting();
+    start(s, TICTACTOE_ID);
+    s.send({ type: 'commit', secret: randomFleet(1) });
+    expect(s.view().game!.secret).toBeNull();
+    s.send('to_lobby');
+    s.until('the lobby', inLobby);
+    s.send({ type: 'commit', secret: randomFleet(1) }); // no match at all
+    start(s, SEABATTLE_ID);
+    s.send({ type: 'commit', secret: randomFleet(1).map(() => ({ cell: 0, down: false })) });
+    expect(s.view().game!.secret!.ready).toBe(false);
+    s.send({ type: 'commit', secret: randomFleet(1) });
+    s.send({ type: 'commit', secret: randomFleet(2) });
+    expect(s.view().game).toMatchObject({ secret: { ready: true }, board: { fleet: randomFleet(1) } });
+  });
+
   it('skips the intermission when both tap next round', () => {
     const s = hosting();
     start(s, TICTACTOE_ID, 5);
@@ -492,7 +560,7 @@ describe('playing', () => {
     expect(s.world.timer.now() - from).toBeGreaterThan(2900);
     expect(s.world.timer.now() - from).toBeLessThan(4000);
     const ids: number[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       s.until('a match', playing);
       ids.push(s.view().game!.gameId);
       expect(s.view().room!.series.bestOf).toBe(3);
@@ -500,7 +568,7 @@ describe('playing', () => {
       s.until('the lobby', inLobby);
       expect(s.view().game).toBeNull();
     }
-    expect(ids).toEqual([TICTACTOE_ID, PONG_ID, TICTACTOE_ID]);
+    expect(ids).toEqual([TICTACTOE_ID, PONG_ID, SEABATTLE_ID, TICTACTOE_ID]);
   });
 
   it('logs one metric line per second while a session is up, rollbacks and tick included', () => {
@@ -532,6 +600,7 @@ describe('losing each other', () => {
   it.each([
     ['tic-tac-toe', TICTACTOE_ID],
     ['pong', PONG_ID],
+    ['sea battle, while placing the ships', SEABATTLE_ID],
   ])('debug_link cut for 6 s shows reconnecting, then the match goes on: %s', (_, id) => {
     const s = hosting();
     start(s, id);
@@ -547,6 +616,20 @@ describe('losing each other', () => {
     s.until('the friend, who has been dialling all along, is back', link('ok'), REDIAL_MS + 500);
     s.until('the match goes on', playing, 3000);
     expect(s.view().room!.stage).toBe('match');
+  });
+
+  it('a link lost in the middle of sea battle starts the round again, with nothing left of the fleets', () => {
+    const s = hosting();
+    start(s, SEABATTLE_ID);
+    const play = captain(s);
+    s.until('some shots', (v) => (v.game!.board as SeaView).target.filter((m) => m !== '').length > 5, 120_000, play);
+    s.send({ type: 'debug_link', cut: true });
+    s.run(6000);
+    s.send({ type: 'debug_link', cut: false });
+    s.until('the round begins again', (v) => link('ok')(v) && playing(v), REDIAL_MS + 3500);
+    expect(s.view().game).toMatchObject({ secret: { stage: 'commit', ready: false, friendReady: false }, board: { fleet: null, last: null } });
+    s.until('and comes to its end', (v) => v.game?.phase.kind === 'round_over', 600_000, play);
+    expect(s.view().game!.phase).toMatchObject({ result: { kind: 'win' } });
   });
 
   it('a paused app (10 s without pace) does not lose the room', () => {

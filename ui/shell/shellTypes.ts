@@ -1,4 +1,5 @@
 import type { Phase } from '../../framework/match/lobbyFsm';
+import type { SecretStage } from '../../framework/match/secretRound';
 import type { RoomEnd, RoomView } from '../../framework/room/room';
 import type { BestOf } from '../../framework/room/series';
 import type { TickTimer } from '../../framework/tickLoop';
@@ -12,6 +13,8 @@ export type ShellCommand =
   | { readonly type: 'pick'; readonly gameId: number; readonly bestOf: BestOf }
   /** A turn-based move, as the game's own intent. Realtime games read the finger instead. */
   | { readonly type: 'move'; readonly intent: unknown }
+  /** What the player hides in this round, as the game's own secret. Only the first one counts. */
+  | { readonly type: 'commit'; readonly secret: unknown }
   | { readonly type: 'profile'; readonly nickname: string; readonly powerSave: boolean }
   | { readonly type: 'debug_link'; readonly cut: boolean };
 
@@ -36,6 +39,15 @@ export type ShellView = {
     readonly board: unknown;
     /** Realtime games: this round's points, by PlayerIndex. */
     readonly points: readonly [number, number];
+    /** During a round of a game with secrets, and until the next one. Otherwise null. */
+    readonly secret: {
+      readonly stage: SecretStage;
+      /** We have committed to ours, and the friend to theirs. */
+      readonly ready: boolean;
+      readonly friendReady: boolean;
+      /** What the friend had hidden, null until the reveal. Not to be trusted if the round ended as `cheated`. */
+      readonly theirs: unknown;
+    } | null;
   } | null;
   readonly simulated: boolean;
 };

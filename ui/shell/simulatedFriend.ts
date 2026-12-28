@@ -3,6 +3,7 @@ import { Room, type RoomMatch } from '../../framework/room/room';
 import { TICK_HZ, TickLoop } from '../../framework/tickLoop';
 import { pongBot } from '../../games/pong/bot';
 import { GAMES } from '../../games/registry';
+import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { decodeAdvert, encodeAdvert, hashName, newJoinCode, type JoinTicket } from '../../protocol/joinTicket';
 import { createFakeWorld, type FakePhone } from '../../transport/fake/FakeNearby';
 import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
@@ -11,6 +12,7 @@ import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { Nearby, PeerConnector } from '../../transport/Nearby';
 import { tttBot } from '../demo/localMatch';
 import { createPacer } from '../demo/localPhones';
+import { seaPlayer } from './seaPlayer';
 import type { ShellWorld } from './shellTypes';
 
 /** Not a person's name, and the same word in both languages. */
@@ -26,6 +28,8 @@ const HOST_AFTER = TICK_HZ;
 const PATIENCE = TICK_HZ;
 /** Before a move in a turn-based game. */
 const THINK = Math.round(0.7 * TICK_HZ);
+/** To place its ships. */
+const PLACE = 2 * TICK_HZ;
 
 /** What the friend taps next, and how long it takes to. */
 const TAP_AFTER = { start: 3 * TICK_HZ, next_round: TICK_HZ, rematch: TICK_HZ } as const;
@@ -325,6 +329,7 @@ class SimulatedFriend implements Watcher {
 
   private newBot(m: RoomMatch, me: 0 | 1): (tick: number) => void {
     const seed = deriveSeed(this.seed, this.matches++) || 1;
+    if (m.game.id === SEABATTLE_ID && m.kind === 'turns') return seaPlayer(m.ctl, seed, PLACE, THINK);
     if (m.kind === 'turns') return tttBot(m.ctl, seed, THINK);
     const bot = pongBot(seed, me);
     // It sees only what its own phone shows, guesses included.

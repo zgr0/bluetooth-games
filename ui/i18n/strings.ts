@@ -111,7 +111,7 @@ const en = {
   connected: 'Connected',
   whichGame: 'Which game?',
   /** By game id. */
-  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong' } as Readonly<Record<number, string>>,
+  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle' } as Readonly<Record<number, string>>,
   howManyRounds: 'How many rounds?',
   bestOf: { 1: 'One round', 3: 'Best of 3', 5: 'Best of 5' } satisfies Record<BestOf, string>,
   isChoosing: (name: string) => `${name} is choosing…`,
@@ -146,6 +146,21 @@ const en = {
   cellEmpty: (cell: number) => `Square ${cell}, empty`,
   cellTaken: (cell: number, mark: string) => `Square ${cell}, ${mark}`,
   pongField: 'Pong field. Slide your finger to move your paddle.',
+  sea: {
+    place: 'Place your ships',
+    placeHint: 'Tap a ship to pick it, then a square to move it there. Tap it again to turn it.',
+    tooClose: 'Red ships are too close to another one. Ships may not touch, not even at the corners.',
+    random: 'Random fleet',
+    ready: 'Ready',
+    friendReady: 'Your friend is ready',
+    checking: 'Checking the boards…',
+    yourShips: 'Your ships',
+    afloat: 'Still to sink',
+    /** For screen readers. */
+    ship: (length: number) => `ship of ${length}`,
+    marks: { '': 'not shot at', miss: 'miss', hit: 'hit', sunk: 'sunk', water: 'empty water' },
+    nothing: 'water',
+  },
   /** Android's back during a round, because a slide of the thumb can be taken for it. */
   backAgain: 'Press back again to leave',
 
@@ -326,7 +341,7 @@ const tr: Strings = {
   you: 'Sen',
   connected: 'Bağlı',
   whichGame: 'Hangi oyun?',
-  gameNames: { 1: 'XOX', 2: 'Pong' },
+  gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı' },
   howManyRounds: 'Kaç el?',
   bestOf: { 1: 'Tek el', 3: '2 el alan kazanır', 5: '3 el alan kazanır' },
   isChoosing: (name) => `${name} seçim yapıyor…`,
@@ -354,6 +369,20 @@ const tr: Strings = {
   cellEmpty: (cell) => `${cell}. kare, boş`,
   cellTaken: (cell, mark) => `${cell}. kare, ${mark}`,
   pongField: 'Pong sahası. Raketini oynatmak için parmağını kaydır.',
+  sea: {
+    place: 'Gemilerini yerleştir',
+    placeHint: 'Seçmek için bir gemiye, taşımak için bir kareye dokun. Döndürmek için gemiye tekrar dokun.',
+    tooClose: 'Kırmızı gemiler başka bir gemiye çok yakın. Gemiler köşelerden bile değemez.',
+    random: 'Rastgele diz',
+    ready: 'Hazırım',
+    friendReady: 'Arkadaşın hazır',
+    checking: 'Tahtalar kontrol ediliyor…',
+    yourShips: 'Senin gemilerin',
+    afloat: 'Batırılacaklar',
+    ship: (length) => `${length} karelik gemi`,
+    marks: { '': 'atış yapılmadı', miss: 'ıska', hit: 'isabet', sunk: 'battı', water: 'boş su' },
+    nothing: 'su',
+  },
   backAgain: 'Ayrılmak için tekrar geri bas',
 
   // --- between rounds and after the match ---

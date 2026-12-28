@@ -4,6 +4,8 @@ import { RoomCodec } from '../../framework/room/roomMessages';
 import type { BestOf } from '../../framework/room/series';
 import { TickLoop } from '../../framework/tickLoop';
 import { PONG_ID } from '../../games/pong/pong';
+import { randomFleet } from '../../games/seabattle/fleet';
+import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID } from '../../games/tictactoe/tictactoe';
 import { RoleIntent } from '../../protocol/constants';
 import { ProtocolSession } from '../../protocol/session';
@@ -110,7 +112,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 
   const inRoom = (): ShellCommand =>
     pick<() => ShellCommand>([
-      () => ({ type: 'pick', gameId: pick([PONG_ID, TICTACTOE_ID]), bestOf: pick<BestOf>([1, 1, 3, 5]) }),
+      () => ({ type: 'pick', gameId: pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID]), bestOf: pick<BestOf>([1, 1, 3, 5]) }),
       () => ({ type: 'start' }),
       () => ({ type: 'rematch' }),
       () => ({ type: 'next_round' }),
@@ -154,7 +156,15 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     if (chance(20)) call();
     tap(pick(apps));
     // Whoever has the turn takes it, or a series would hardly ever get to its end.
-    for (const app of apps) app.send({ type: 'move', intent: { cell: rng.range(0, 8) } });
+    for (const app of apps) {
+      const sea = app.view().game?.gameId === SEABATTLE_ID;
+      if (sea && chance(4)) app.send({ type: 'commit', secret: randomFleet(rng.nextU32()) });
+      // Many at once, or no round of Sea Battle would come to its end.
+      for (let k = sea ? 12 : 1; k > 0; k--) {
+        app.send({ type: 'move', intent: { cell: rng.range(0, sea ? 99 : 8) } });
+        if (sea) n.run(60);
+      }
+    }
     n.run(chance(4) ? rng.range(500, 6000) : rng.range(0, 250));
     if (i % 40 > 0) continue;
     calmDown();

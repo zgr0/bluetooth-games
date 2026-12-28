@@ -8,6 +8,7 @@ import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
 import { PONG_ID } from '../../games/pong/pong';
+import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
 import { renderSounds } from '../../scripts/make-sounds.mjs';
 import { cuesFor, type Cue } from '../feedback/cues';
@@ -34,11 +35,13 @@ const over = (player: 0 | 1 | null, peerRematch = false): Phase => ({
 const room = (r: Partial<RoomView> = {}): ShellView => ({ ...IDLE, mode: 'room', room: { ...LOBBY, ...r } });
 const inMatch = (game: Partial<NonNullable<ShellView['game']>>, r: Partial<RoomView> = {}): ShellView => ({
   ...room({ stage: 'match', ...r }),
-  game: { gameId: TICTACTOE_ID, phase: PLAYING, board: null, points: [0, 0], ...game },
+  game: { gameId: TICTACTOE_ID, phase: PLAYING, board: null, points: [0, 0], secret: null, ...game },
 });
 const turn = (isMyTurn: boolean, r: Partial<RoomView> = {}, phase: Phase = PLAYING) => inMatch({ board: { isMyTurn }, phase }, r);
 const pong = (a: number, b: number, r: Partial<RoomView> = {}, phase: Phase = PLAYING) =>
   inMatch({ gameId: PONG_ID, points: [a, b], phase }, r);
+const sea = (isMyTurn: boolean, hits = 0, stage: 'commit' | 'play' | 'reveal' = 'play') =>
+  inMatch({ gameId: SEABATTLE_ID, board: { isMyTurn, hits }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
 const wins = (a: number, b: number) => ({ series: newSeries(3, [a, b]) });
 
 describe('cuesFor', () => {
@@ -49,6 +52,9 @@ describe('cuesFor', () => {
     ['the round begins with us', turn(false, {}, { kind: 'lobby' }), turn(true), 'your_turn'],
     ['our point', pong(2, 3), pong(3, 3), 'point'],
     ["the friend's point", pong(2, 3), pong(2, 4), 'point'],
+    ['both fleets are placed, and we begin', sea(true, 0, 'commit'), sea(true), 'your_turn'],
+    ['the friend has missed', sea(false, 3), sea(true, 3), 'your_turn'],
+    ['our shot has hit', sea(true, 3), sea(true, 4), 'point'],
     ['we win a round', pong(6, 3), pong(7, 3, wins(1, 0), over(0)), 'win'],
     ['we lose a round', pong(3, 6), pong(3, 7, wins(0, 1), over(1)), 'lose'],
     ['the guest wins a round', pong(3, 6, { me: 1 }), pong(3, 7, { me: 1, ...wins(0, 1) }, over(1)), 'win'],
@@ -73,6 +79,8 @@ describe('cuesFor', () => {
 
   const link = (l: LinkStage) => turn(true, { link: l });
   it.each<[string, ShellView, ShellView]>([
+    ['our turn, but the fleets are not placed yet', sea(false, 0, 'commit'), sea(true, 0, 'commit')],
+    ['our shot has missed', sea(true, 3), sea(false, 3)],
     ['hold on', link('ok'), link('hold_on')],
     ['hold on is over', link('hold_on'), link('ok')],
     ['giving up', link('reconnecting'), link('gave_up')],

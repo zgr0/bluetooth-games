@@ -380,7 +380,7 @@ describe('joining', () => {
 });
 
 describe('leaving a room', () => {
-  const PLAYING = { gameId: 1, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0] } as const;
+  const PLAYING = { gameId: 1, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0], secret: null } as const;
   const OVER = {
     ...PLAYING,
     phase: { kind: 'round_over', round: 1, result: { kind: 'draw' }, localRematch: false, peerRematch: false },

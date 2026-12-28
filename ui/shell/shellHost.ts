@@ -154,6 +154,11 @@ export class ShellHost {
         if (m?.kind === 'turns') m.ctl.submit(c.intent);
         return;
       }
+      case 'commit': {
+        const m = room?.match();
+        if (m?.kind === 'turns') m.ctl.commitSecret(c.secret as object);
+        return;
+      }
       case 'next_round':
         room?.nextRound();
         return;
@@ -478,8 +483,10 @@ export class ShellHost {
     if (snap === this.snap && points === this.points) return;
     this.snap = snap;
     this.points = points;
-    const board: unknown = m.kind === 'turns' ? m.ctl.snapshot().view : null;
-    this.game = { gameId: m.game.id, phase: snap.phase, board, points };
+    const turns = m.kind === 'turns' ? m.ctl.snapshot() : null;
+    const s = turns?.secret ?? null;
+    const secret = s && { stage: s.stage, ready: s.mine !== null, friendReady: s.peerCommitted, theirs: s.theirs };
+    this.game = { gameId: m.game.id, phase: snap.phase, board: turns?.view ?? null, points, secret };
   }
 
   /** The match on screen if it is Pong, the one game drawn from frames. */

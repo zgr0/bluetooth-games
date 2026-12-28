@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { PLAYER_COUNT, type GameModule, type RealtimeGameModule } from '../../framework/gameModule';
+import { isPrivateGame, PLAYER_COUNT, type GameModule, type QaState, type RealtimeGameModule } from '../../framework/gameModule';
 import { fnv1a32 } from '../../framework/sim/hash';
+import { answerInput } from '../../framework/sim/privateGame';
 import { xorshift32 } from '../../framework/sim/xorshift32';
 import { GAMES, gameById } from '../registry';
 
@@ -27,11 +28,16 @@ function deepFreeze<T>(v: T): T {
 function playRandom(m: TurnGame, seed: number, ticks: number, each: (prev: AnyState, next: AnyState) => void) {
   let s = deepFreeze(m.init(seed));
   let r = seed;
+  // Beyond the legal ones too. With only a few questions, players run out of them before the end.
+  const codes = isPrivateGame(m) ? 128 : 12;
   for (let t = 0; t < ticks && !m.isTerminal(s); t++) {
     const inputs = new Uint16Array(PLAYER_COUNT);
     r = xorshift32(r);
-    inputs[0] = r % 3 === 0 ? (r >>> 4) % 12 : 0;
-    inputs[1] = r % 3 === 1 ? (r >>> 8) % 12 : 0;
+    inputs[0] = r % 3 === 0 ? (r >>> 4) % codes : 0;
+    inputs[1] = r % 3 === 1 ? (r >>> 8) % codes : 0;
+    // An open question takes nothing but an answer. Whether it is true, the rules cannot know.
+    const pending = isPrivateGame(m) ? (s as QaState).pending : null;
+    if (pending !== null) inputs[1 - pending.asker] = answerInput((r >>> 12) % 4);
     // A frozen typed array can't be made (non-empty TypedArrays refuse freeze), so copy and compare instead.
     const copy = inputs.slice();
     const next = m.step(s, inputs, t);

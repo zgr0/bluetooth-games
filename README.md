@@ -20,7 +20,7 @@ Until it is applied, your friend is simulated and runs inside your own app.
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
 | `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
-| `games/` | Tic-tac-toe (turn-based) and Pong (realtime, first to 7). |
+| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7) and Sea Battle (turn-based, with hidden fleets). |
 | `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
 | `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
@@ -212,6 +212,23 @@ Before each of Android's own dialogs, a page of the app says why it comes. Today
 only the camera dialog is real. The app does not declare the Bluetooth
 permissions yet, so with the simulated friend those pages lead straight on.
 
+### Sea Battle
+
+Both players hide the same five ships, 5, 4, 3, 3 and 2 squares long, on 10×10
+squares. Ships may not touch, not even at the corners.
+
+- **Placing:** the page opens with a random fleet, and **Random fleet** makes
+  another one. By hand: tap a ship to pick it, tap a square to move it there, and
+  tap the ship again to turn it. **Ready** is final.
+- **Shooting:** one tap shoots. A hit lets you shoot again, a miss passes the
+  turn. The squares around a sunk ship are known to be empty and get a small dot.
+- **Winning:** whoever sinks all five ships first. Then both phones show their
+  fleets and check each other's answers. Whoever cheated loses the round.
+
+**Do not play it over a real link before `RoomConfig.entropy` has a secure
+source.** With a predictable one, a modified app can work out your fleet from
+the commitment your phone sends before the round.
+
 ### The simulated friend
 
 It is called Robot, and it has a whole phone of its own inside your app: its own
@@ -219,7 +236,8 @@ radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
 
 - **You host:** it joins after a few seconds.
 - **You join:** it hosts, so tap Robot in the list. It starts a best of 3 by
-  itself after about 3 s, first tic-tac-toe, then Pong, and so on in turn.
+  itself after about 3 s, first tic-tac-toe, then Pong, then Sea Battle, and so
+  on in turn.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
@@ -342,6 +360,8 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `games/tictactoe/__tests__/replay.determinism.test.ts` | Recorded tic-tac-toe input logs (`fixtures/*.json`) with pinned final hashes, plus 200 random matches (5,000 in `:full`). |
 | `ui/__tests__/match.determinism.test.ts` | A full tic-tac-toe match between two `MatchController`s over `FakeTransport`, each driven by its own 60 Hz `TickLoop`. It runs once per latency profile and goes through 3 rounds with rematches. After every move both phones' state hashes must match, and replaying the host's commit log must reproduce the same final hash. |
 | `games/pong/__tests__/replay.determinism.test.ts` | Bot-vs-bot Pong rounds with a pinned hash over every tick, and two rollback engines fed late and in bursts. |
+| `games/seabattle/__tests__/replay.determinism.test.ts` | Recorded Sea Battle matches with pinned final hashes, and 100 random ones full of inputs the rules must ignore (2,000 in `:full`). |
+| `ui/__tests__/seaBattle.determinism.test.ts` | Whole Sea Battle matches over `FakeTransport`, per latency profile and with reordering: both phones agree, and the log replays to the same state. Also every way to cheat, from either side. |
 | `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
 | `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |
 
@@ -466,7 +486,7 @@ games/       one folder per game, pure reducers; registry.ts lists them
 ui/          App.tsx picks the screen
   shell/       ShellHost, the store, the simulated friend
   screens/     one file per screen, and what lies over them
-  games/       the two boards
+  games/       the boards
   worker/      the shell and the Pong demo on their own threads
   i18n/        every text, in English and Turkish
   permissions/ settings/ feedback/   what to ask Android, what is saved, sounds and vibration

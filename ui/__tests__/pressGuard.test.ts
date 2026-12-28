@@ -24,6 +24,12 @@ const shown = ([route, view = IDLE, attempt = null, more]: State) =>
 
 const WON = { result: { kind: 'win', player: 0 } } as const;
 const inRoom = (r: Partial<RoomView>, v: Partial<ShellView> = {}): ShellView => ({ ...room('match'), ...v, room: { ...ROOM, ...r } });
+const hiding = (stage: 'commit' | 'play' | 'reveal', ready = true): State => [
+  'home',
+  inRoom({}, {
+    game: { gameId: 3, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0], secret: { stage, ready, friendReady: false, theirs: null } },
+  }),
+];
 
 describe('a second tap at the same place', () => {
   it.each<[string, State, State]>([
@@ -42,6 +48,8 @@ describe('a second tap at the same place', () => {
     ['the lobby, then the match', ['home', room('lobby')], ['home', room('match')]],
     ['a last move, then Next round', ['home', inRoom({})], ['home', inRoom({}), null, WON]],
     ['Next round, then a move in it', ['home', inRoom({}), null, WON], ['home', inRoom({})]],
+    ['Ready, then a shot in its place', hiding('commit', false), hiding('commit')],
+    ['a tap while waiting, then a shot in its place', hiding('commit'), hiding('play')],
     ['Next round, then Rematch', ['home', inRoom({}), null, WON], ['home', inRoom({ stage: 'series_over' }), null, WON]],
     [
       'Back to lobby, then Leave in its place',
@@ -95,7 +103,7 @@ it('news on the same screen does not hold the buttons up', () => {
 
 it('play and small news in a room do not hold the taps up', () => {
   const game = (isMyTurn: boolean, points: [number, number]): Partial<ShellView> => ({
-    game: { gameId: 1, phase: { kind: 'playing', round: 1 }, board: { isMyTurn }, points },
+    game: { gameId: 1, phase: { kind: 'playing', round: 1 }, board: { isMyTurn }, points, secret: null },
   });
   const same = (...states: State[]) => expect(new Set(states.map(shown)).size).toBe(1);
   same(

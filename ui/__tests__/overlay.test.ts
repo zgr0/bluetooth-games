@@ -5,6 +5,7 @@ import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
 import { PONG_ID } from '../../games/pong/pong';
+import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID } from '../../games/tictactoe/tictactoe';
 import { boardOf } from '../games/boardOf';
 import { strings, type Lang } from '../i18n/strings';
@@ -23,7 +24,7 @@ const OVER: Phase = { kind: 'round_over', round: 1, result: WON, localRematch: f
 const DEAD: Phase = { kind: 'ended', reason: { kind: 'session', failure: { kind: 'peer_timeout' } } };
 const view = (r: Partial<RoomView> = {}, phase: Phase | null = PLAYING): ShellView => ({
   mode: 'room', ticket: null, visible: 'no', hosts: [], problem: null, room: { ...ROOM, ...r },
-  game: phase && { gameId: 1, phase, board: null, points: [0, 0] }, simulated: false,
+  game: phase && { gameId: 1, phase, board: null, points: [0, 0], secret: null }, simulated: false,
 });
 
 describe.each<Lang>(['en', 'tr'])('overlayFor, %s', (lang) => {
@@ -130,11 +131,12 @@ it('counts down to 1 and stays there: the room says when the round begins', () =
 });
 
 it('knows the board of every game, and shows none for one it does not know', () => {
-  const game = { phase: PLAYING, points: [0, 0] as const };
+  const game = { phase: PLAYING, points: [0, 0] as const, secret: null };
   const board = { cells: [] };
   expect(boardOf({ ...game, gameId: TICTACTOE_ID, board })).toEqual({ kind: 'ttt', view: board });
   expect(boardOf({ ...game, gameId: TICTACTOE_ID, board: null })).toEqual({ kind: 'ttt', view: null }); // before the first round
   expect(boardOf({ ...game, gameId: PONG_ID, board: null })).toEqual({ kind: 'pong' });
+  expect(boardOf({ ...game, gameId: SEABATTLE_ID, board })).toEqual({ kind: 'sea', view: board });
   expect(boardOf({ ...game, gameId: 99, board })).toBeNull();
   expect(boardOf(null)).toBeNull();
 });
