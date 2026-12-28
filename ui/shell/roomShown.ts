@@ -38,6 +38,19 @@ export function friendGone({ room }: ShellView): boolean {
   return room !== null && (!room.reachable || room.link !== 'ok');
 }
 
+/**
+ * Whether the friend could be told something at least once in this room. For a
+ * moment at the very start a guest cannot: it waits for the host's first word.
+ */
+export function metAfter(met: boolean, { room }: ShellView): boolean {
+  return room !== null && (met || room.reachable);
+}
+
+/** Whether the lobby says that the friend is there. The very start, see `metAfter`, must not look like trouble. */
+export function friendHere(v: ShellView, met: boolean): boolean {
+  return v.room !== null && (met ? !friendGone(v) : v.room.link === 'ok');
+}
+
 /** What to say while nothing is heard from the friend. `roundOver`: no round was broken off. */
 export function overlayFor(v: RoomView, s: Strings, roundOver = false): Overlay | null {
   const buttons = BUTTONS[v.link];

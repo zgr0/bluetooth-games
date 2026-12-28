@@ -6,7 +6,7 @@ import { GAMES } from '../../games/registry';
 import { Action, Chip, INK, MINE, MUTED, THEIRS } from '../controls';
 import { useStrings } from '../i18n/useStrings';
 import { PairMark } from '../PairMark';
-import { friendGone, isCovered } from '../shell/roomShown';
+import { friendHere, isCovered } from '../shell/roomShown';
 import { useShell } from '../shell/store';
 import { isRoomy, Page } from './Page';
 
@@ -16,7 +16,8 @@ const ROUNDS: readonly BestOf[] = [1, 3, 5];
 export function LobbyScreen() {
   const s = useStrings();
   const room = useShell((x) => x.view.room);
-  const gone = useShell((x) => friendGone(x.view));
+  // The friend would not hear of a choice or of Start, and the overlay says so only 2 s after a drop.
+  const here = useShell((x) => friendHere(x.view, x.met));
   const nickname = useShell((x) => x.settings.nickname);
   const powerSave = useShell((x) => x.powerSave);
   const roomy = isRoomy(useWindowDimensions());
@@ -25,10 +26,6 @@ export function LobbyScreen() {
   const { peer, pick, notice, link } = room;
   const host = room.me === 0;
   const friend = peer?.nickname || s.noName;
-  // The friend would not hear of a choice or of Start, and the overlay says so only
-  // 2 s after a drop. A guest chooses nothing, and does not count as reachable for a
-  // moment at the very start: that must not look like trouble.
-  const here = host ? !gone : link === 'ok';
   const state = here ? s.connected : { ok: s.holdOn, hold_on: s.holdOn, reconnecting: s.reconnecting, gave_up: s.gaveUp }[link];
   return (
     <Page

@@ -5,7 +5,7 @@ import type { GameResult } from '../../framework/gameModule';
 import { cuesFor, type Cue } from '../feedback/cues';
 import { permissionsFor, primerStep, type Answer, type Need, type PrimerStep } from '../permissions/plan';
 import { loadSettings, loadVisibleOnce, saveSettings, saveVisibleOnce, type KeyValue, type Settings } from '../settings/settings';
-import { friendGone, isCovered, offersVisible, panelFor, resultAfter, roundRuns } from './roomShown';
+import { friendGone, isCovered, metAfter, offersVisible, panelFor, resultAfter, roundRuns } from './roomShown';
 import type { ShellCommand, ShellView } from './shellTypes';
 
 /**
@@ -95,6 +95,8 @@ export type ShellState = {
   readonly attempt: JoinTicket | null;
   /** Of the round on screen, null while it runs. Outlives the round's session. */
   readonly result: GameResult | null;
+  /** The friend has been reachable in this room. See friendHere(). */
+  readonly met: boolean;
   /** Whether this phone's battery saver is on. */
   readonly powerSave: boolean;
   /** When Android's back was pressed in a round, if that has not led to anything yet. */
@@ -210,6 +212,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       route: 'home',
       attempt: null,
       result: null,
+      met: false,
       powerSave: false,
       leaveAskedAt: null,
       linkCut: false,
@@ -352,7 +355,7 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
   };
 
   const onView = (view: ShellView) => {
-    const { view: before, settings, result, linkCut, leaveAskedAt } = useShell.getState();
+    const { view: before, settings, result, met, linkCut, leaveAskedAt } = useShell.getState();
     for (const c of cuesFor(before, view)) deps.playCue(c, settings);
     if (view.visible === 'yes' && !visibleOnce) {
       visibleOnce = true;
@@ -363,15 +366,15 @@ export function createShellStore<C extends { send(c: ShellCommand): void }>(deps
       if (before.room !== null && linkCut) useShell.getState().cutLink();
       // The player had gone back to the list when the room came up after all. It
       // is gone again and the search is on, so the list is what belongs on screen.
-      if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, result: null, route: 'join' });
-      return useShell.setState({ view, result: null });
+      if (before.room !== null && view.mode === 'scanning') return useShell.setState({ view, result: null, met: false, route: 'join' });
+      return useShell.setState({ view, result: null, met: false });
     }
     if (screenFor('home', before) === 'match' && view.room.stage === 'lobby') toLobbyAt = deps.now();
     steps++; // whatever the player was on the way to
     const now = resultAfter(result, before, view);
     // The question is about the round, so it goes with it.
     const asked = roundRuns(view, now) ? leaveAskedAt : null;
-    useShell.setState({ view, result: now, leaveAskedAt: asked, route: 'home', attempt: null });
+    useShell.setState({ view, result: now, met: metAfter(met, view), leaveAskedAt: asked, route: 'home', attempt: null });
   };
 
   deps.prepareSound(useShell.getState().settings);

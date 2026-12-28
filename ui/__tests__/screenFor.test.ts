@@ -14,7 +14,7 @@ import type { Answer } from '../permissions/plan';
 import { NO_FINGER } from '../pong/field';
 import { loadSettings, type KeyValue, type Settings } from '../settings/settings';
 import { BACK_AGAIN_MS, canRetry, createShellStore, screenFor, type Route, type Screen } from '../shell/createShellStore';
-import { friendGone } from '../shell/roomShown';
+import { friendGone, friendHere } from '../shell/roomShown';
 import { ShellHost } from '../shell/shellHost';
 import type { ShellCommand, ShellView, ShellWorld } from '../shell/shellTypes';
 import { createSimulatedWorld, FRIEND_NICKNAME } from '../shell/simulatedFriend';
@@ -768,7 +768,8 @@ function simulated(world: ShellWorld = createSimulatedWorld(1, 'typical'), arriv
       playUntil(() => s().view.room!.stage === 'series_over');
     },
   };
-  return { s, at, until, enter, play, wait, now: () => ms, lobbyAt: () => lobbyAt, go: (place: Place) => PLACES[place]() };
+  const onView = (cb: (x: ReturnType<typeof s>) => void) => useShell.subscribe((x, before) => void (x.view !== before.view && cb(x)));
+  return { s, at, until, enter, play, wait, onView, now: () => ms, lobbyAt: () => lobbyAt, go: (place: Place) => PLACES[place]() };
 }
 type Place = 'a round' | 'between rounds' | 'the end of the match';
 const EVERYWHERE = (['host', 'join'] as const).flatMap((role) =>
@@ -929,6 +930,49 @@ it('with the simulated friend: in the lobby, the choice and Start go off with th
   expect(s().view.room!.pick).toEqual({ ...pick, bestOf: 5 });
   s().send({ type: 'start' });
   until(() => at() === 'match', 1000);
+});
+
+describe('whether the lobby says that the friend is there', () => {
+  const here = (p: ReturnType<typeof phone>) => friendHere(p.do().view, p.do().met);
+
+  it.each([0, 1] as const)('as player %i: from the start, although it cannot be told anything yet, and not once it has dropped', (me) => {
+    const p = phone();
+    const lobby = (r: Partial<RoomView>) => {
+      p.show(inRoom({ me, ...r }));
+      return here(p);
+    };
+    for (let room = 0; room < 2; room++) {
+      expect(lobby({ reachable: false })).toBe(true);
+      expect(lobby({ reachable: true })).toBe(true);
+      expect(lobby({ reachable: false })).toBe(false);
+      expect(lobby({ stage: 'match', reachable: false })).toBe(false);
+      expect(lobby({ reachable: true })).toBe(true);
+      expect(lobby({ reachable: true, link: 'hold_on' })).toBe(false);
+      p.show({ ...IDLE, problem: { kind: 'peer_left' } }); // the next room starts from nothing
+      expect(here(p)).toBe(false);
+    }
+  });
+
+  it('nor if it goes quiet before it has said its first word', () => {
+    const p = phone();
+    p.show(inRoom({ me: 1, reachable: false, link: 'hold_on' }));
+    expect(here(p)).toBe(false);
+  });
+
+  it('with the simulated friend, as a guest: at once when the socket drops, 2 s before the overlay', async () => {
+    const { s, until, wait, enter, onView } = simulated();
+    const start: boolean[] = [];
+    onView((x) => x.view.room !== null && start.push(x.view.room.reachable, friendHere(x.view, x.met)));
+    await enter('join');
+    wait(500);
+    expect(start.slice(0, 2)).toEqual([false, true]); // there is such a moment
+    expect(start.filter((_, i) => i % 2 === 1)).not.toContain(false);
+    s().cutLink();
+    wait(50);
+    expect([s().view.room!.link, friendHere(s().view, s().met)]).toEqual(['ok', false]);
+    s().cutLink();
+    until(() => friendHere(s().view, s().met));
+  });
 });
 
 /** The real shell on two phones. The friend is played by the test, because the simulated one never goes back to the lobby. */
