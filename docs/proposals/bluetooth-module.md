@@ -1326,7 +1326,7 @@ For the Play Store it also has to be declared in the Play Console, with its type
 
 #### `native/bluetooth/android/src/main/java/com/btgames/bluetooth/LinkService.kt`
 
-It runs from the first connector until the last one is disposed, so also while a host waits in the lobby and between two dials. Android refuses to start it while the app is in the background, for example if the player presses Home right after "Host". The module then tries again when the app comes back to the screen.
+It runs from the first connector until the last one is disposed, so also while a host waits in the lobby and between two dials. Android refuses to start it while the app is in the background, for example if the player presses Home right after "Host". The module then tries again when the app comes back to the screen. That second try and the last stop come from two threads, so the module holds a lock around each: otherwise the service, and with it the wake lock, could stay on without a link.
 
 ```kotlin
 package com.btgames.bluetooth
@@ -1490,8 +1490,15 @@ class BluetoothModule : Module() {
   private var parts: Parts? = null
   private val lastRun = AtomicInteger(0)
 
-  /** Somebody wants the service, whether or not it could start. */
-  @Volatile
+  /**
+   * What is wanted of the service, and the call that asks Android for it, go together
+   * under this lock. The room's thread wants it on or off, and the main thread tries a
+   * refused start again. Without the lock that second try could look, be overtaken by
+   * the last "off", and then start a service that nobody stops any more.
+   */
+  private val serviceLock = Any()
+
+  /** Somebody wants the service, whether or not it could start. Only under `serviceLock`. */
   private var keeping = false
 
   private val stateReceiver = object : BroadcastReceiver() {
@@ -1525,14 +1532,20 @@ class BluetoothModule : Module() {
         p.context.unregisterReceiver(stateReceiver)
         p.links.shutdown()
         p.neighbourhood.shutdown()
-        LinkService.stop(p.context)
+        // `parts` is null by now, so nobody starts it again after this.
+        synchronized(serviceLock) {
+          keeping = false
+          LinkService.stop(p.context)
+        }
       }
     }
 
     OnActivityEntersForeground {
       parts?.visibility?.onResume()
       // It may have been refused: the player hosted and pressed Home at once.
-      if (keeping && !LinkService.running) parts?.context?.let(LinkService::start)
+      synchronized(serviceLock) {
+        if (keeping && !LinkService.running) parts?.context?.let(LinkService::start)
+      }
     }
 
     OnActivityEntersBackground {
@@ -1586,8 +1599,10 @@ class BluetoothModule : Module() {
 
     /** On from the first link a player wants until the last one is given up, also between two dials. */
     Function("keepAlive") { on: Boolean ->
-      keeping = on
-      parts?.context?.let { if (on) LinkService.start(it) else LinkService.stop(it) } ?: Unit
+      synchronized(serviceLock) {
+        keeping = on
+        parts?.context?.let { if (on) LinkService.start(it) else LinkService.stop(it) } ?: Unit
+      }
     }
   }
 
@@ -2112,7 +2127,7 @@ Three small changes. None needs a change to `Nearby`.
 - A game that could not start takes its advert back.
 - While the phone counts as visible and no friend is there, it asks once a second whether Bluetooth is still on: `localName()` is null when it is off. If so, "Make visible" is offered again. Android's dialog also switches Bluetooth on.
 
-Two limits. Bluetooth that is off for less than a second may go unnoticed, and the screen then says "visible" for up to 5 minutes too long. And that a restart ends the visibility is an assumption: step 20 shows it. To get rid of both, `Nearby` would need a callback such as `onVisibilityLost`. The module hears of every restart already and could call it. (Android's `ACTION_SCAN_MODE_CHANGED` would tell the visibility itself, but needs `BLUETOOTH_SCAN`, which a host is not asked for.) That is a change of the interface, so it is left for you to decide after step 20.
+Two limits. Bluetooth that is off only for a short time may go unnoticed, and the screen then says "visible" for up to 5 minutes too long. For a host that is still alone, short means less than a second. With a friend in the room it is longer: the phone looks only from "Hold on…" on, which is after 2 s of silence, so Bluetooth that is back on by then was never seen to be off. And that a restart ends the visibility is an assumption: step 20 shows it. To get rid of both, `Nearby` would need a callback such as `onVisibilityLost`. The module hears of every restart already and could call it. (Android's `ACTION_SCAN_MODE_CHANGED` would tell the visibility itself, but needs `BLUETOOTH_SCAN`, which a host is not asked for.) That is a change of the interface, so it is left for you to decide after step 20.
 
 ```diff
 --- a/ui/shell/shellHost.ts
@@ -2123,10 +2138,10 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
  export const HOST_GONE_MS = 5000;
 +/** How often a phone that can be found, and has no friend right now, looks whether Bluetooth is still on. */
 +export const BLUETOOTH_CHECK_MS = 1000;
- /** Most errors logged per game. Each is logged once, but one whose text changes must not flood the log either. */
- const MAX_ERRORS = 20;
- 
-@@ -64,6 +66,7 @@ export class ShellHost {
+ /**
+  * Most games on the list. Anyone in range can send adverts, also with a new code
+  * each time. The games on the list stay, or a flood would push the friend's off it.
+@@ -69,6 +71,7 @@ export class ShellHost {
    private advertising = false;
    private visible: ShellView['visible'] = 'no';
    private visibleUntil = 0;
@@ -2134,7 +2149,7 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
    /** Number of the latest request to be visible. The answer to an older one is ignored. */
    private asked = 0;
  
-@@ -206,7 +209,10 @@ export class ShellHost {
+@@ -211,7 +214,10 @@ export class ShellHost {
      const ticket = { code: newJoinCode(entropy), nameHash: hashName(name) };
      const ad = { advert: encodeAdvert(ticket), nickname: cutNickname(this.nickname) };
      const r = nearby.advertise(ad);
@@ -2146,7 +2161,7 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
      this.advertising = true;
      this.ad = ad;
      this.ticket = ticket;
-@@ -433,13 +439,30 @@ export class ShellHost {
+@@ -440,13 +446,30 @@ export class ShellHost {
      if (this.ad === null) return;
      // Also while the friend is missing: if its app restarted, it no longer knows our address.
      this.setAdvertising(stage === 'connecting' || link === 'reconnecting' || link === 'gave_up');
@@ -2179,7 +2194,7 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
      if (on) this.world.nearby.advertise(this.ad!);
      else this.world.nearby.stopAdvertising();
    }
-@@ -535,8 +558,11 @@ export class ShellHost {
+@@ -545,8 +568,11 @@ export class ShellHost {
      return this.match?.kind === 'realtime' ? this.match.ctl.stats() : { rollbacks: 0, tick: this.loop.tick() };
    }
  
@@ -2248,9 +2263,9 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
 -  const host = new ShellHost(createWorld(seed), {
 +function runOnJs(seed: number, phone: Phone | null, frame: Slot, finger: Slot, onView: ShellEvents['onView']): Shell {
 +  const host: ShellHost = new ShellHost(createWorld(seed, phone, (e) => host.report(e)), {
-     now: () => performance.now(),
      readFinger: () => finger.getDirty(),
      showFrame: (code) => frame.setDirty(code),
+     onView,
 ```
 
 #### `ui/worker/shellWorker.ts`
@@ -2271,12 +2286,12 @@ Two limits. Bluetooth that is off for less than a second may go unnoticed, and t
  let host: ShellHost | null = null;
  
  /** Start the shell, ending the one before it. */
--export function startShellMatch(seed: number, ports: Omit<ShellPorts, 'now'>): void {
-+export function startShellMatch(seed: number, phone: Phone | null, ports: Omit<ShellPorts, 'now'>): void {
+-export function startShellMatch(seed: number, ports: ShellPorts): void {
++export function startShellMatch(seed: number, phone: Phone | null, ports: ShellPorts): void {
    stopShell();
--  host = new ShellHost(createWorld(seed), { ...ports, now: () => performance.now() });
+-  host = new ShellHost(createWorld(seed), ports);
 -  stop = runPongLoop(host, realTimer);
-+  const h: ShellHost = new ShellHost(createWorld(seed, phone, (e) => h.report(e)), { ...ports, now: () => performance.now() });
++  const h: ShellHost = new ShellHost(createWorld(seed, phone, (e) => h.report(e)), ports);
 +  host = h;
 +  stop = runPongLoop(h, realTimer);
  }
@@ -2291,7 +2306,7 @@ The frames do not change, so the protocol version does not either. This only wri
 ```diff
 --- a/docs/wire-format.md
 +++ b/docs/wire-format.md
-@@ -422,6 +422,10 @@ offset  size  field
+@@ -475,6 +475,10 @@ offset  size  field
  5       4     nameHash  u32, big-endian
  ```
  
@@ -2988,7 +3003,6 @@ function twoPhones(seed: number) {
         pace: () => {},
       },
       {
-        now: () => sched.now(),
         readFinger: () => -1,
         showFrame: () => {},
         onView: (v) => {
@@ -3160,12 +3174,12 @@ All code was taken out of this document for the check, so it is the same code.
 | | How | Result |
 |---|---|---|
 | All Kotlin files, the manifest, the strings, `build.gradle` | A Gradle build outside the project, offline: Android's plugin 9.2.1, a copy of Expo's own module plugin, Kotlin 2.2.10, `android-37.0`, against the Expo and React Native classes of your last build. Debug and release. | builds |
-| The same Kotlin files with Kotlin 2.2.0 | the compiler from the Gradle cache | compiles |
+| The same Kotlin files with Kotlin 2.2.0 | the compiler from the Gradle cache | compiles. The lock around the service in `BluetoothModule.kt` came later than the Gradle build above and was compiled only here. |
 | Android lint on the module | same build | no errors, 1 warning: `BLUETOOTH_ADVERTISE` is newer than Android 7. It is only a string there, and only checked from Android 12 on. |
 | The merged manifest | same build, with an empty app | as in the file above, no location permission |
 | Finding the module through `searchPaths` | Expo's autolinking on a copy of `package.json` | finds it, and all others as before |
 | `Buffers.kt`, `Link.kt`, `Advert.kt`, `Events.kt`, `AdvertKeeper.kt` | a small JVM program, without Android: 51 checks. One write in flight, 200,000 bytes in random pieces, a dial that hangs, one that succeeds too late, a close that hangs and the links after it, the last bytes before the end, 300 writes that fail while the last bytes arrive, nicknames and name hashes. The advert through restarts of Bluetooth: in the middle of a start, two in a row, stopped while off, and 300 random rounds on two threads | all pass |
-| All TypeScript | copied into a copy of the project: `tsc`, `eslint`, the whole test suite, with `SIMULATED` true and false | `tsc` and `eslint` clean; 60 test files with 955 tests pass, both ways; `npm run test:coverage` stays at its 100 % |
+| All TypeScript | copied into a copy of the project: `tsc`, `eslint`, the whole test suite, with `SIMULATED` true and false | `tsc` and `eslint` clean; 64 test files with 1068 tests pass, both ways; `npm run test:coverage` stays at its 100 % |
 | What Babel makes of `shellClient.ts` | `workletImports.test.ts`, and a look at the output | the worker gets `phone` handed over and copies no function |
 | That the tests notice the errors they are for | the guard, the log filter, the Bluetooth question and the taking back of the advert removed, one at a time | a test fails each time |
 
@@ -3211,12 +3225,29 @@ The module writes lines that begin with `BTGAME_BT`, and only when something cha
 | | Do | Must happen | Look at | If not |
 |---|---|---|---|---|
 | 9 | In a match, switch the screen of H off for 60 s, then on again. The same with G, then with both. On battery, without the cable: the cable keeps a phone awake. Read the log afterwards. | The link is never lost. | No `link=N ended`, and one `BTGAME_METRIC` line for every second, on both phones | Gaps in the lines: the CPU slept. Is there `service on`, or `service failed why=…`? With `service on` and gaps, the phone's maker restricts background apps: look at the app's battery settings, and note the phone. |
-| 10 | In a match, carry G away until the game says "Reconnecting" (5 s of silence), then come back. Three times. | Both notice. After the return the match goes on. | How fast a dead socket is noticed: from the last steady `BTGAME_METRIC` line to `link=N ended`, and its `why`. On H, how long until it listens again: from `ended` to the next `listening`. On G: from the return to `connected`. | `why="closed here"` means that Android said nothing and the session gave up after 3 s of silence. That is good enough. An `IOException` means that Android was faster. Later than 3 s: report it. H must be `listening` within about 1 s after `ended`, or 2 s with `close_slow`. `close_slow` means that a close took longer than 1 s, and that the new link no longer waits for it. If a `listening` that follows it ends with an `IOException`, the old socket still holds the channel. Note the phone and the times. |
+| 10 | In a match, carry G away until the game says "Reconnecting" (5 s of silence), then come back. Three times. Afterwards count the sockets, see below the table. | Both notice. After the return the match goes on. The number of open sockets does not grow from one reconnect to the next. | How fast a dead socket is noticed: from the last steady `BTGAME_METRIC` line to `link=N ended`, and its `why`. On H, how long until it listens again: from `ended` to the next `listening`. On G: from the return to `connected`. | `why="closed here"` means that Android said nothing and the session gave up after 3 s of silence. That is good enough. An `IOException` means that Android was faster. Later than 3 s: report it. H must be `listening` within about 1 s after `ended`, or 2 s with `close_slow`. `close_slow` means that a close took longer than 1 s, and that the new link no longer waits for it. If a `listening` that follows it ends with an `IOException`, the old socket still holds the channel. Note the phone and the times. If the number of sockets grows by one or more with every reconnect and never falls: report it, with the lines of `BluetoothSocket`. |
 | 11 | In a match, swipe the app away on G. Repeat with `adb -s <serial> shell am force-stop com.btgames.app`. Then both on H. | The other phone says "Reconnecting", and "Couldn't reconnect" after 30 s. The app starts afresh when opened. A swiped G can join H's game again while H still waits. If H has not been visible for 5 minutes, it has to press "Make visible" first. | Other phone: `link=N ended`. Swiped phone: `swiped away`. | No `swiped away` line: the service was not running, see step 9. If the app goes on in the background, end it by hand and report. |
 | 12 | In a match, switch Bluetooth off on H, wait 5 s, switch it on. Then the same on G. | The phone notices at once, the other one within 3 s. After switching on, the match goes on by itself, if that is within 30 s. | `adapter state=13`, `link=N ended why="bluetooth off"`. After `adapter state=12`: `listening` on H, `connected` on G. | H does not listen again: `link=N ended` lines should repeat about once a second while Bluetooth is off, and stop with `listening`. Send the log. |
 | 13 | Play Pong for 5 minutes, 1 m apart. Again from 8 m, with a wall between. | The numbers are steady. They may rise with distance, but must come down again when the phones are close. | `npm run bench`: `rtt_p50`, `rtt_p95`, `rtt_p99`, `queue`, `rollbacks`. Compare with the simulated profiles in `CLAUDE.md`. | `rtt_p50` climbs and stays high while `queue=0`: frames pile up in Android's buffers, below everything we control. Report the lines and change no buffer size. High p99 only: run it again on the JS thread and compare, before thinking about C++. If p99 or `rollbacks` are clearly worse on the worker, the 4 ms questions may be disturbing the tick loop. `TickLoop.skipped` counts the ticks it missed, but nothing logs it: write `loop.skipped` to the log once a second for that run. It should hardly grow. |
 | 14 | Leave a match on G, then on H. Then let a guest with an app of another protocol version join. | The other phone says "Your friend left", or names the different versions. It does not say "Connection lost". | The message on the screen | The last words were lost when the socket was closed: the frame was written, but closing threw it away. Report it. The fix is a short wait before the close, and its length has to be measured. |
 | 15 | While H and G play, a third phone G2 tries to join H. | G2 is told that it did not work. The match does not stutter. | G2: `link=N ended`. H: no new line. | If H's link ends, note its `why`. |
+
+**Step 10, sockets that stay open.** When a read comes to the end of the stream, Android's `BluetoothSocket` marks itself as closed, but does not close what lies below it. The `close()` that we call afterwards then returns at once and does nothing (`BluetoothSocket.java` of Android 36.1, lines 970–973 and 1015–1019). What that does on a phone is not proven. The socket is probably closed later, when Java's garbage collector finds it. Until then each reconnect could leave one behind, and with it perhaps a channel. To see it:
+
+1. In a match, count the app's sockets on both phones, and write the numbers down. This needs the debug build:
+
+   ```bash
+   adb -s <serial> shell "run-as com.btgames.app ls -l /proc/$(adb -s <serial> shell pidof com.btgames.app)/fd" | grep -c socket
+   ```
+
+2. Make at least 20 reconnects, half of them by switching Bluetooth off and on on H, half on G. The other phone is the one that can see the end of the stream. Wait each time until the match goes on, then count again.
+3. Afterwards look on both phones for closes that did nothing. There is one line for each:
+
+   ```bash
+   adb -s <serial> logcat -d -s BluetoothSocket:V | grep "Already closed"
+   ```
+
+A number that goes up for a while and then falls back is the garbage collector at work, and harmless as long as every reconnect succeeds. If it only grows, reconnects may fail in the end. Android 16 writes the line in step 3. Older versions may not, so there the count alone decides. The commands have not been tried on a phone.
 
 ### Older phones and the rest
 
