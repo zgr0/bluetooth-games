@@ -15,6 +15,11 @@ import type { ShellCommand, ShellPorts, ShellView, ShellWorld } from './shellTyp
 
 /** A host that has not been heard for this long leaves the list. */
 export const HOST_GONE_MS = 5000;
+/**
+ * Most games on the list. Anyone in range can send adverts, also with a new code
+ * each time. The games on the list stay, or a flood would push the friend's off it.
+ */
+export const MAX_HOSTS = 20;
 /** Most errors logged per game. Each is logged once, but one whose text changes must not flood the log either. */
 const MAX_ERRORS = 20;
 
@@ -286,6 +291,8 @@ export class ShellHost {
     const seenAt = this.world.timer.now();
     const known = scan.found.find((h) => same(h.ticket, ticket));
     if (known === undefined) {
+      // Adverts repeat, so it gets in with a later one, once there is room.
+      if (scan.found.length >= MAX_HOSTS) return;
       scan.found.push({ ticket, nickname, seenAt });
     } else {
       known.seenAt = seenAt;

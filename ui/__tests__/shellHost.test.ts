@@ -5,7 +5,7 @@ import { REDIAL_MS, Room } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
 import { PONG_ID } from '../../games/pong/pong';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
-import { decodeAdvert, encodeAdvert, hashName, type JoinTicket } from '../../protocol/joinTicket';
+import { decodeAdvert, encodeAdvert, hashName, newJoinCode, type JoinTicket } from '../../protocol/joinTicket';
 import { createFakeWorld } from '../../transport/fake/FakeNearby';
 import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
 import type { ProfileName } from '../../transport/fake/profiles';
@@ -13,7 +13,7 @@ import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { Nearby, PeerConnector } from '../../transport/Nearby';
 import type { Transport } from '../../transport/Transport';
 import { fingerToField, NO_FINGER, NO_FRAME, UNITS_PADDLE_HALF, UNITS_W, unpackFrame } from '../pong/field';
-import { HOST_GONE_MS, ShellHost } from '../shell/shellHost';
+import { HOST_GONE_MS, MAX_HOSTS, ShellHost } from '../shell/shellHost';
 import type { ShellCommand, ShellView, ShellWorld } from '../shell/shellTypes';
 import { createSimulatedWorld, FRIEND_NICKNAME, type SimulatedWorld } from '../shell/simulatedFriend';
 
@@ -240,7 +240,8 @@ describe('finding each other', () => {
     s.host.dispose();
   });
 
-  it('lists hosts in the order first seen, from adverts of ours only, and drops them after 5 s of silence', () => {
+  /** A phone that is searching. `advert` lets it hear one, of ours if there is a ticket. */
+  const searching = () => {
     const n = neighbourhood();
     let advert!: (ticket: JoinTicket | null, nickname: string) => void;
     let stops = 0;
@@ -252,9 +253,14 @@ describe('finding each other', () => {
       },
     };
     const s = n.app(phone, 2);
+    s.send('scan');
+    return { n, s, advert, stops: () => stops };
+  };
+
+  it('lists hosts in the order first seen, from adverts of ours only, and drops them after 5 s of silence', () => {
+    const { n, s, advert, stops } = searching();
     const one = { code: 'ZZZZ', nameHash: 1 };
     const two = { code: 'AAAA', nameHash: 2 };
-    s.send('scan');
     const before = s.views.length;
     advert(null, 'headphones');
     expect(s.views).toHaveLength(before);
@@ -276,9 +282,76 @@ describe('finding each other', () => {
     advert(one, 'Bir');
     s.send('stop');
     expect(s.view()).toMatchObject({ mode: 'idle', hosts: [] });
-    expect([stops, n.sched.pending()]).toEqual([1, 0]);
+    expect([stops(), n.sched.pending()]).toEqual([1, 0]);
     advert(two, 'late');
     expect(s.view().hosts).toEqual([]);
+  });
+
+  it('never changes the order of the games on the list: a new one comes last, also one that was there before', () => {
+    const { n, s, advert } = searching();
+    const rng = new Xorshift32(7);
+    const tickets = Array.from({ length: 8 }, (_, i) => ({ code: `ABC${'HJKLMNPQ'[i]}`, nameHash: 8 - i }));
+    let [before, comebacks, gone] = [s.view().hosts, 0, 0];
+    const known = new Set<string>();
+    s.onView = ({ hosts }) => {
+      const codes = (list: ShellView['hosts']) => list.map((h) => h.ticket.code);
+      const stayed = codes(before).filter((c) => codes(hosts).includes(c));
+      expect(codes(hosts).slice(0, stayed.length)).toEqual(stayed);
+      for (const c of codes(hosts).slice(stayed.length)) {
+        if (known.has(c)) comebacks++;
+        known.add(c);
+      }
+      gone += before.length - stayed.length;
+      before = hosts;
+    };
+    for (let i = 0; i < 300; i++) {
+      // Each phone is silent for a while now and then.
+      const t = rng.range(0, 7);
+      if ((Math.floor(i / 40) + t) % 3 > 0) advert(tickets[t]!, `name ${rng.range(0, 3)}`);
+      n.run(rng.range(0, 400));
+    }
+    expect(Math.min(comebacks, gone)).toBeGreaterThan(5);
+  });
+
+  it('lists 20 games at most: those on it stay, and one that comes later gets in when there is room', () => {
+    const { n, s, advert } = searching();
+    const ticket = (i: number) => ({ code: `AA${String.fromCharCode(65 + (i >> 3), 65 + (i & 7))}`, nameHash: i });
+    const codes = () => s.view().hosts.map((h) => h.ticket.nameHash);
+    const all = Array.from({ length: MAX_HOSTS + 2 }, (_, i) => i);
+    const hear = (list: readonly number[]) => {
+      for (const i of list) advert(ticket(i), 'x');
+    };
+    expect(MAX_HOSTS).toBe(20);
+    hear(all);
+    expect(codes()).toEqual(all.slice(0, 20));
+    const quiet = 3;
+    for (let ms = 0; ms < HOST_GONE_MS; ms += 1000) {
+      n.run(1000);
+      hear(all.filter((i) => i !== quiet));
+    }
+    n.run(100);
+    hear(all.filter((i) => i !== quiet));
+    expect(codes()).toEqual([...all.slice(0, 20).filter((i) => i !== quiet), 20]);
+  });
+
+  it('a stranger who sends a new code with every advert neither pushes a game off the list nor floods the screens', () => {
+    const { n, s, advert } = searching();
+    const rng = new Xorshift32(3);
+    const real = { code: 'K7QM', nameHash: 42 };
+    advert(real, 'Ece');
+    const from = s.views.length;
+    const SECONDS = 30;
+    for (let i = 0; i < SECONDS * 100; i++) {
+      advert({ code: newJoinCode(() => rng.nextU32()), nameHash: i }, `x${i}`);
+      if (i % 50 === 0) advert(real, 'Ece');
+      n.run(10);
+      expect(s.view().hosts.length).toBeLessThanOrEqual(MAX_HOSTS);
+      expect(s.view().hosts[0]).toEqual({ ticket: real, nickname: 'Ece' });
+    }
+    // Each of them comes once and goes once in about 5 s.
+    expect((s.views.length - from) / SECONDS).toBeLessThan(10);
+    s.send('stop');
+    expect(n.sched.pending()).toBe(0);
   });
 
   it('stops a scan that was called off while it was starting', () => {
