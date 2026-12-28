@@ -1,3 +1,4 @@
+import { MEMORY_4X4_ID, MEMORY_6X6_ID, type MemoryView } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID, type SeaView } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
@@ -7,7 +8,8 @@ import type { ShellView } from '../shell/shellTypes';
 export type Board =
   | { readonly kind: 'ttt'; readonly view: TttView | null }
   | { readonly kind: 'pong' }
-  | { readonly kind: 'sea'; readonly view: SeaView | null };
+  | { readonly kind: 'sea'; readonly view: SeaView | null }
+  | { readonly kind: 'memory'; readonly view: MemoryView | null };
 
 /** The one place that knows which game's view is in `board`. Null for a game nobody has drawn a board for. */
 export function boardOf(game: ShellView['game']): Board | null {
@@ -19,6 +21,9 @@ export function boardOf(game: ShellView['game']): Board | null {
       return { kind: 'pong' };
     case SEABATTLE_ID:
       return { kind: 'sea', view: game.board as SeaView | null };
+    case MEMORY_4X4_ID:
+    case MEMORY_6X6_ID:
+      return { kind: 'memory', view: game.board as MemoryView | null };
     default:
       return null;
   }

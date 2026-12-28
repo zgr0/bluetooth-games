@@ -118,8 +118,8 @@ const en = {
   choseDifferent: 'You chose different games. Agree on one to start.',
   starting: 'Here we go!',
   /** By game id. */
-  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle' } as Readonly<Record<number, string>>,
-  gameLines: { 1: 'Three in a row wins', 2: 'First to 7 points', 3: 'Find and sink the hidden fleet' } as Readonly<Record<number, string>>,
+  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle', 4: 'Card Match 4×4', 5: 'Card Match 6×6' } as Readonly<Record<number, string>>,
+  gameLines: { 1: 'Three in a row wins', 2: 'First to 7 points', 3: 'Find and sink the hidden fleet', 4: 'Find more pairs, 16 cards', 5: 'Find more pairs, 36 cards' } as Readonly<Record<number, string>>,
   howManyRounds: 'How many rounds?',
   bestOf: { 1: 'One round', 3: 'Best of 3', 5: 'Best of 5' } satisfies Record<BestOf, string>,
   /** For the guest, who cannot change it. `rounds` is one of bestOf. */
@@ -167,6 +167,15 @@ const en = {
     ship: (length: number) => `ship of ${length}`,
     marks: { '': 'not shot at', miss: 'miss', hit: 'hit', sunk: 'sunk', water: 'empty water' },
     nothing: 'water',
+  },
+  memory: {
+    /** While two cards that differ are face up. */
+    noMatch: 'No match',
+    pairs: 'Pairs',
+    /** For screen readers. `picture` is an emoji, which they read out by themselves. */
+    faceDown: (card: number) => `Card ${card}, face down`,
+    faceUp: (card: number, picture: string) => `Card ${card}, ${picture}`,
+    taken: { mine: 'yours', theirs: "your friend's" },
   },
   /** Android's back during a round, because a slide of the thumb can be taken for it. */
   backAgain: 'Press back again to leave',
@@ -353,8 +362,8 @@ const tr: Strings = {
   friendWants: (name, game) => `${name} şunu seçti: ${game}. Sen de seçersen başlar.`,
   choseDifferent: 'Farklı oyunlar seçtiniz. Başlamak için aynı oyunu seçin.',
   starting: 'Başlıyoruz!',
-  gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı' },
-  gameLines: { 1: 'Üç işareti yan yana getiren kazanır', 2: '7 sayıya ulaşan kazanır', 3: 'Gizli filoyu bul ve batır' },
+  gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı', 4: 'Kart Eşleştirme 4×4', 5: 'Kart Eşleştirme 6×6' },
+  gameLines: { 1: 'Üç işareti yan yana getiren kazanır', 2: '7 sayıya ulaşan kazanır', 3: 'Gizli filoyu bul ve batır', 4: '16 kartta daha çok çift bul', 5: '36 kartta daha çok çift bul' },
   howManyRounds: 'Kaç el?',
   bestOf: { 1: 'Tek el', 3: '2 el alan kazanır', 5: '3 el alan kazanır' },
   roundsByFriend: (name, rounds) => `${name} belirledi: ${rounds}`,
@@ -394,6 +403,13 @@ const tr: Strings = {
     ship: (length) => `${length} karelik gemi`,
     marks: { '': 'atış yapılmadı', miss: 'ıska', hit: 'isabet', sunk: 'battı', water: 'boş su' },
     nothing: 'su',
+  },
+  memory: {
+    noMatch: 'Eşleşmedi',
+    pairs: 'Çiftler',
+    faceDown: (card) => `${card}. kart, kapalı`,
+    faceUp: (card, picture) => `${card}. kart, ${picture}`,
+    taken: { mine: 'senin', theirs: 'arkadaşının' },
   },
   backAgain: 'Ayrılmak için tekrar geri bas',
 

@@ -52,15 +52,23 @@ type AnyBoard = {
   readonly isMyTurn?: boolean;
   /** Our shots that hit, in a game that has such a thing. */
   readonly hits?: number;
+  /** Our pairs, in Card Match. */
+  readonly pairs?: number;
 } | null | undefined;
 
 const boardOf = (v: ShellView) => v.game?.board as AnyBoard;
 
-/** A point, or a hit. Without points a game stays at 0 : 0, and a new round goes back to it. */
+/** What we have got so far in this round, in a game that counts it in its view. */
+function gained(v: ShellView): number {
+  const board = boardOf(v);
+  return board?.hits ?? board?.pairs ?? 0;
+}
+
+/** A point, a hit or a pair. Without points a game stays at 0 : 0, and a new round goes back to it. */
 function scored(before: ShellView, after: ShellView): boolean {
   if (before.game === null || after.game?.phase.kind !== 'playing') return false;
   const [a, b] = [before.game.points, after.game.points];
-  return b[0] + b[1] > a[0] + a[1] || (boardOf(after)?.hits ?? 0) > (boardOf(before)?.hits ?? 0);
+  return b[0] + b[1] > a[0] + a[1] || gained(after) > gained(before);
 }
 
 /** Every turn-based game says `isMyTurn` in its view. While secrets are still being chosen, it is nobody's. */

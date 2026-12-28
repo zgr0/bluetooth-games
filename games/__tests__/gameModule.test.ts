@@ -24,13 +24,17 @@ function deepFreeze<T>(v: T): T {
   return v;
 }
 
+/** Longer than any game keeps the players waiting, so that a deadline has passed by the next step. */
+const LONG = 1000;
+
 /** Drive a module with pseudo-random inputs, freezing everything it is handed. */
-function playRandom(m: TurnGame, seed: number, ticks: number, each: (prev: AnyState, next: AnyState) => void) {
+function playRandom(m: TurnGame, seed: number, steps: number, each: (prev: AnyState, next: AnyState, tick: number) => void, ticksPerStep = 1) {
   let s = deepFreeze(m.init(seed));
   let r = seed;
   // Beyond the legal ones too. With only a few questions, players run out of them before the end.
-  const codes = isPrivateGame(m) ? 128 : 12;
-  for (let t = 0; t < ticks && !m.isTerminal(s); t++) {
+  const codes = isPrivateGame(m) ? 128 : 40;
+  for (let i = 0; i < steps && !m.isTerminal(s); i++) {
+    const t = i * ticksPerStep;
     const inputs = new Uint16Array(PLAYER_COUNT);
     r = xorshift32(r);
     inputs[0] = r % 3 === 0 ? (r >>> 4) % codes : 0;
@@ -41,8 +45,9 @@ function playRandom(m: TurnGame, seed: number, ticks: number, each: (prev: AnySt
     // A frozen typed array can't be made (non-empty TypedArrays refuse freeze), so copy and compare instead.
     const copy = inputs.slice();
     const next = m.step(s, inputs, t);
-    expect(inputs).toEqual(copy);
-    each(s, next);
+    // Plain checks first, here and below: hundreds of thousands of expect() calls take seconds.
+    if (inputs[0] !== copy[0] || inputs[1] !== copy[1]) expect(inputs).toEqual(copy);
+    each(s, next, t);
     s = deepFreeze(next);
   }
   return s;
@@ -109,7 +114,7 @@ describe('turn-based games', () => {
   it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: terminal states ignore all input', (_, m) => {
     let terminals = 0;
     for (let seed = 1; seed < 100; seed++) {
-      const s = playRandom(m, seed, 10_000, () => {});
+      const s = playRandom(m, seed, 10_000, () => {}, LONG);
       if (!m.isTerminal(s)) continue;
       terminals++;
       expect(m.result(s)).not.toBeNull();
@@ -119,6 +124,28 @@ describe('turn-based games', () => {
       }
     }
     expect(terminals).toBeGreaterThan(0);
+  });
+
+  // GameModule.step: the phones get to a deadline at different ticks, and must agree all the same.
+  it.each(TURN_GAMES.map((g) => [g.name, g] as const))('%s: a deadline has the same effect at any later tick, comes before a move, and never ends the round', (_, m) => {
+    const buf = new Uint8Array(m.maxStateBytes);
+    const h = (s: AnyState) => fnv1a32(buf, m.serialize(s, buf));
+    const none = new Uint16Array(PLAYER_COUNT);
+    for (let seed = 1; seed < 20; seed++) {
+      playRandom(m, seed, 300, (s, _next, tick) => {
+        if (m.isTerminal(s)) return;
+        const late = deepFreeze(m.step(s, none, tick + LONG));
+        expect(m.isTerminal(late)).toBe(false);
+        expect(h(m.step(s, none, tick + 2 * LONG))).toBe(h(late));
+        expect(m.step(late, none, tick + 2 * LONG)).toBe(late);
+        for (let code = 1; code < 40; code += 3) {
+          for (const inputs of [Uint16Array.of(code, 0), Uint16Array.of(0, code)]) {
+            const [at, after] = [h(m.step(s, inputs, tick + LONG)), h(m.step(late, inputs, tick + LONG))];
+            if (at !== after) expect(at, `seed ${seed} tick ${tick} inputs ${inputs.join()}`).toBe(after);
+          }
+        }
+      });
+    }
   });
 });
 

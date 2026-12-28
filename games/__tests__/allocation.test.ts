@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { RealtimeGameModule } from '../../framework/gameModule';
+import type { GameModule, RealtimeGameModule } from '../../framework/gameModule';
 import { RollbackEngine } from '../../framework/sim/rollback';
 import { pong, type PongState } from '../pong/pong';
+import { GAMES } from '../registry';
 
 /**
  * Bytes allocated per simulated frame, rollbacks included: the median over many
@@ -55,5 +56,26 @@ describe('realtime tick loop', () => {
       },
     };
     expect(bytesPerFrame(leaky)).toBeGreaterThan(50);
+  });
+});
+
+/** Bytes per tick on which nobody moves. MatchController steps those too, for a deadline. */
+function bytesPerIdleTick(game: GameModule<any, any, any>): number {
+  const TICKS = 2000;
+  const none = new Uint16Array(2);
+  const s = game.init(1);
+  const samples: number[] = [];
+  for (let w = 0; w < 60; w++) {
+    const before = process.memoryUsage().heapUsed;
+    for (let t = 0; t < TICKS; t++) if (game.step(s, none, t) !== s) throw new Error('not idle');
+    samples.push((process.memoryUsage().heapUsed - before) / TICKS);
+  }
+  return samples.slice(20).sort((a, b) => a - b)[20]!;
+}
+
+describe('turn-based games', () => {
+  const games = GAMES.filter((g): g is GameModule<any, any, any> => !g.realtime);
+  it.each(games.map((g) => [g.name, g] as const))('%s allocates nothing while the players think', (_, g) => {
+    expect(bytesPerIdleTick(g)).toBeLessThan(4);
   });
 });

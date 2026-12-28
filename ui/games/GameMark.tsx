@@ -1,5 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
+import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID } from '../../games/tictactoe/tictactoe';
@@ -12,6 +13,7 @@ export function GameMark({ id }: { id: number }) {
   return (
     <View style={styles.board} importantForAccessibility="no-hide-descendants">
       {id === TICTACTOE_ID ? <TicTacToe /> : id === PONG_ID ? <Pong /> : id === SEABATTLE_ID ? <SeaBattle /> : null}
+      {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : null}
     </View>
   );
 }
@@ -54,6 +56,21 @@ function SeaBattle() {
   );
 }
 
+/** A pair of the player's, among cards that lie face down. More of them for the larger size. */
+function Cards({ side }: { side: number }) {
+  const step = 42 / side;
+  return Array.from({ length: side * side }, (_, i) => (
+    <View
+      key={i}
+      style={[
+        styles.card,
+        { left: 7 + (i % side) * step, top: 7 + Math.floor(i / side) * step, width: step - 3, height: step - 3 },
+        (i === 0 || i === side * side - 1) && { backgroundColor: MINE },
+      ]}
+    />
+  ));
+}
+
 const styles = StyleSheet.create({
   board: { width: SIZE, height: SIZE, borderRadius: 12, borderWidth: 1, borderColor: LINE, backgroundColor: '#f6f7f9', overflow: 'hidden' },
   line: { position: 'absolute', backgroundColor: LINE },
@@ -62,5 +79,6 @@ const styles = StyleSheet.create({
   paddle: { position: 'absolute', width: 22, height: 5, borderRadius: 2.5 },
   ball: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: INK },
   ship: { position: 'absolute', height: 10, borderRadius: 5, backgroundColor: MINE },
+  card: { position: 'absolute', borderRadius: 3, backgroundColor: LINE },
   splash: { position: 'absolute', width: 7, height: 7, borderRadius: 3.5, backgroundColor: LINE },
 });

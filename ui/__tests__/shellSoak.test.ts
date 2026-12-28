@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { RoomCodec } from '../../framework/room/roomMessages';
 import type { BestOf } from '../../framework/room/series';
 import { TickLoop } from '../../framework/tickLoop';
+import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { randomFleet } from '../../games/seabattle/fleet';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -112,7 +113,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 
   const choose = (theirs: number | null | undefined): ShellCommand =>
     // Mostly what the friend wants, or they would hardly ever play.
-    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID]) });
+    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID]) });
   const inRoom = (theirs: number | null | undefined): ShellCommand =>
     pick<() => ShellCommand>([
       () => ({ type: 'rounds', bestOf: pick<BestOf>([1, 1, 3, 5]) }),
@@ -164,11 +165,13 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     tap(pick(apps));
     // Whoever has the turn takes it, or a series would hardly ever get to its end.
     for (const app of apps) {
-      const sea = app.view().game?.gameId === SEABATTLE_ID;
+      const id = app.view().game?.gameId;
+      const sea = id === SEABATTLE_ID;
+      const cells = sea ? 100 : id === MEMORY_4X4_ID ? 16 : id === MEMORY_6X6_ID ? 36 : 9;
       if (sea && chance(4)) app.send({ type: 'commit', secret: randomFleet(rng.nextU32()) });
       // Many at once, or no round of Sea Battle would come to its end.
       for (let k = sea ? 12 : 1; k > 0; k--) {
-        app.send({ type: 'move', intent: { cell: rng.range(0, sea ? 99 : 8) } });
+        app.send({ type: 'move', intent: { cell: rng.range(0, cells - 1) } });
         if (sea) n.run(60);
       }
     }

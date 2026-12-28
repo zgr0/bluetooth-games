@@ -6,6 +6,7 @@ import { winsNeeded } from '../../framework/room/series';
 import type { TttView } from '../../games/tictactoe/tictactoe';
 import { INK, MINE, MUTED, SURFACE, THEIRS } from '../controls';
 import { boardOf } from '../games/boardOf';
+import { MemoryBoard } from '../games/MemoryBoard';
 import { PongField } from '../games/PongField';
 import { SeaBattle } from '../games/SeaBattle';
 import { TttBoard } from '../games/TttBoard';
@@ -51,6 +52,7 @@ export function MatchScreen() {
         ) : null}
         {board?.kind === 'ttt' ? <TicTacToe view={board.view} active={active} /> : null}
         {board?.kind === 'sea' ? <SeaBattle view={board.view} secret={game!.secret} /> : null}
+        {board?.kind === 'memory' ? <MemoryBoard view={board.view} /> : null}
         {/* A decided match that came back after a lost link has no board any more. */}
         {board === null && room.stage === 'series_over' ? (
           // The overlay has its own, and two of them are one too many.

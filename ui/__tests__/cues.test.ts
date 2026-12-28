@@ -7,6 +7,7 @@ import type { Phase } from '../../framework/match/lobbyFsm';
 import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
+import { MEMORY_4X4_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
 import { TICTACTOE_ID, type TttView } from '../../games/tictactoe/tictactoe';
@@ -42,6 +43,7 @@ const pong = (a: number, b: number, r: Partial<RoomView> = {}, phase: Phase = PL
   inMatch({ gameId: PONG_ID, points: [a, b], phase }, r);
 const sea = (isMyTurn: boolean, hits = 0, stage: 'commit' | 'play' | 'reveal' = 'play') =>
   inMatch({ gameId: SEABATTLE_ID, board: { isMyTurn, hits }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
+const cards = (isMyTurn: boolean, pairs: number, friendPairs = 0) => inMatch({ gameId: MEMORY_4X4_ID, board: { isMyTurn, pairs, friendPairs } });
 const wins = (a: number, b: number) => ({ series: newSeries(3, [a, b]) });
 
 describe('cuesFor', () => {
@@ -55,6 +57,8 @@ describe('cuesFor', () => {
     ['both fleets are placed, and we begin', sea(true, 0, 'commit'), sea(true), 'your_turn'],
     ['the friend has missed', sea(false, 3), sea(true, 3), 'your_turn'],
     ['our shot has hit', sea(true, 3), sea(true, 4), 'point'],
+    ['we have found a pair', cards(true, 2), cards(true, 3), 'point'],
+    ['the friend’s miss is turned back', cards(false, 2, 1), cards(true, 2, 1), 'your_turn'],
     ['we win a round', pong(6, 3), pong(7, 3, wins(1, 0), over(0)), 'win'],
     ['we lose a round', pong(3, 6), pong(3, 7, wins(0, 1), over(1)), 'lose'],
     ['the guest wins a round', pong(3, 6, { me: 1 }), pong(3, 7, { me: 1, ...wins(0, 1) }, over(1)), 'win'],
@@ -81,6 +85,8 @@ describe('cuesFor', () => {
   it.each<[string, ShellView, ShellView]>([
     ['our turn, but the fleets are not placed yet', sea(false, 0, 'commit'), sea(true, 0, 'commit')],
     ['our shot has missed', sea(true, 3), sea(false, 3)],
+    ['the friend has found a pair', cards(false, 2, 1), cards(false, 2, 2)],
+    ['our two cards do not match', cards(true, 2), cards(false, 2)],
     ['hold on', link('ok'), link('hold_on')],
     ['hold on is over', link('hold_on'), link('ok')],
     ['giving up', link('reconnecting'), link('gave_up')],

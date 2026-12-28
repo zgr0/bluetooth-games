@@ -1,6 +1,7 @@
 import { JoinFlow, type JoinState } from '../../framework/room/joinFlow';
 import { Room, type RoomMatch } from '../../framework/room/room';
 import { TICK_HZ, TickLoop } from '../../framework/tickLoop';
+import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { pongBot } from '../../games/pong/bot';
 import { GAMES } from '../../games/registry';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -12,6 +13,7 @@ import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { Nearby, PeerConnector } from '../../transport/Nearby';
 import { tttBot } from '../demo/localMatch';
 import { createPacer } from '../demo/localPhones';
+import { memoryPlayer } from './memoryPlayer';
 import { seaPlayer } from './seaPlayer';
 import type { ShellWorld } from './shellTypes';
 
@@ -332,6 +334,7 @@ class SimulatedFriend implements Watcher {
   private newBot(m: RoomMatch, me: 0 | 1): (tick: number) => void {
     const seed = deriveSeed(this.seed, this.matches++) || 1;
     if (m.game.id === SEABATTLE_ID && m.kind === 'turns') return seaPlayer(m.ctl, seed, PLACE, THINK);
+    if ((m.game.id === MEMORY_4X4_ID || m.game.id === MEMORY_6X6_ID) && m.kind === 'turns') return memoryPlayer(m.ctl, seed, THINK);
     if (m.kind === 'turns') return tttBot(m.ctl, seed, THINK);
     const bot = pongBot(seed, me);
     // It sees only what its own phone shows, guesses included.

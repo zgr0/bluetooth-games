@@ -20,7 +20,7 @@ Until it is applied, your friend is simulated and runs inside your own app.
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
 | `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
-| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7) and Sea Battle (turn-based, with hidden fleets). |
+| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets) and Card Match (turn-based, 4×4 or 6×6 cards). |
 | `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
 | `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
@@ -232,6 +232,20 @@ squares. Ships may not touch, not even at the corners.
 source.** With a predictable one, a modified app can work out your fleet from
 the commitment your phone sends before the round.
 
+### Card Match
+
+Pairs of cards lie face down, on 4×4 or 6×6 squares. The two sizes are two games
+in the list, so choosing the same game also means choosing the same size.
+
+- **Turning:** tap two cards. A match is yours, and you go on. A miss stays face
+  up for 1.5 s, in which neither player can tap. Then the cards turn back and it
+  is your friend's turn.
+- **Winning:** more pairs. As many each is a draw, which does not count.
+
+Both phones deal the cards from the seed they agreed on, so a modified app could
+show the whole board. That is accepted: the players sit next to each other, and
+nothing stops a cheat from writing the cards down.
+
 ### The simulated friend
 
 It is called Robot, and it has a whole phone of its own inside your app: its own
@@ -241,8 +255,8 @@ radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
 - **You join:** it hosts, so tap Robot in the list. The rounds are then its
   choice: always best of 3.
 - **Choosing a game:** it agrees to yours after 1.5 s. If you take longer than 4 s
-  it chooses first: tic-tac-toe, then Pong, then Sea Battle, and so on in turn.
-  Nothing starts until you agree too.
+  it chooses first: tic-tac-toe, then Pong, then Sea Battle, then Card Match in
+  both sizes, and so on in turn. Nothing starts until you agree too.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
@@ -367,6 +381,9 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `games/pong/__tests__/replay.determinism.test.ts` | Bot-vs-bot Pong rounds with a pinned hash over every tick, and two rollback engines fed late and in bursts. |
 | `games/seabattle/__tests__/replay.determinism.test.ts` | Recorded Sea Battle matches with pinned final hashes, and 100 random ones full of inputs the rules must ignore (2,000 in `:full`). |
 | `ui/__tests__/seaBattle.determinism.test.ts` | Whole Sea Battle matches over `FakeTransport`, per latency profile and with reordering: both phones agree, and the log replays to the same state. Also every way to cheat, from either side. |
+| `games/memory/__tests__/replay.determinism.test.ts` | Recorded Card Match rounds with pinned final hashes, and 125 random ones full of inputs the rules must ignore, most of all while a miss is showing (2,500 in `:full`). |
+| `ui/__tests__/memory.determinism.test.ts` | Whole Card Match matches in both sizes over `FakeTransport`, per latency profile and with reordering: both phones deal the same cards and agree throughout, and the log replays to the same state. Also that nobody gets a tap in while a miss is showing. |
+| `framework/__tests__/deadline.determinism.test.ts` | A turn-based game in which something happens at a tick of its own, without a move. Both phones get there by themselves and agree at the next move. |
 | `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
 | `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |
 

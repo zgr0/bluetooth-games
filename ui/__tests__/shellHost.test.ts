@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { linkStage } from '../../framework/room/linkStage';
 import { REDIAL_MS, Room } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
+import { memoryBot } from '../../games/memory/bot';
+import { MEMORY_4X4_ID, MEMORY_6X6_ID, type MemoryView } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { seaBot } from '../../games/seabattle/bot';
 import { cellsOf, randomFleet, SHIPS, type Fleet } from '../../games/seabattle/fleet';
@@ -72,6 +74,17 @@ const captain = (s: Screens, seed = 1) => {
     const view = game.board as SeaView;
     if (game.secret.stage === 'commit' && !game.secret.ready) s.send({ type: 'commit', secret: randomFleet(++fleets) });
     else if (game.secret.stage === 'play' && view.isMyTurn && view.open < 0) s.send({ type: 'move', intent: { cell: bot(view) } });
+  };
+};
+
+/** A player of Card Match, who taps at once whenever it can. */
+const matcher = (s: Screens) => {
+  const bot = memoryBot(3);
+  return () => {
+    const view = s.view().game?.board as MemoryView | null | undefined;
+    if (view == null || !playing(s.view())) return;
+    bot.watch(view);
+    if (view.isMyTurn) s.send({ type: 'move', intent: { cell: bot.choose(view) } });
   };
 };
 
@@ -409,7 +422,7 @@ describe('choosing with the simulated friend', () => {
 
   it.each(MEET)('as the %s: it chooses a game if we take long, another one each time, and nothing starts before we agree', (_, meet) => {
     const s = meet();
-    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, TICTACTOE_ID]) {
+    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, TICTACTOE_ID]) {
       expect(s.view().room!.pick).toEqual({ mine: null, theirs: null, bestOf: 3 });
       s.until('its choice', (v) => v.room!.pick.theirs !== null, 6000);
       expect(s.view().room!.pick.theirs).toBe(id);
@@ -479,6 +492,29 @@ describe('playing', () => {
     (board as SeaView).target.forEach((mark, cell) => {
       if (mark !== '') expect(ships.includes(cell), `${cell} ${mark}`).toBe(mark === 'hit' || mark === 'sunk');
     });
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it.each([
+    ['4×4 as the host', hosting, MEMORY_4X4_ID],
+    ['4×4 as the guest', joined, MEMORY_4X4_ID],
+    ['6×6 as the host', hosting, MEMORY_6X6_ID],
+    ['6×6 as the guest', joined, MEMORY_6X6_ID],
+  ] as const)('card match %s: a match to its end, and a miss is on screen for a while, with nobody on turn', (_, meet, id) => {
+    const s = meet();
+    start(s, id);
+    s.until('series_over', stage('series_over'), 3_600_000, matcher(s));
+    const boards = s.views.filter((v) => v.game?.gameId === id && playing(v)).map((v) => v.game!.board as MemoryView);
+    const misses = boards.filter((b) => b.showing);
+    expect(misses.length).toBeGreaterThan(5);
+    for (const b of misses) {
+      expect(b.isMyTurn).toBe(false);
+      expect(b.faces.filter((face, cell) => face !== -1 && b.owners[cell] === '')).toHaveLength(2);
+    }
+    // Every one of them is turned back.
+    expect(boards.filter((b, i) => i > 0 && boards[i - 1]!.showing && !b.showing).length).toBeGreaterThan(5);
+    const both = s.view().game!.board as MemoryView;
+    expect(both.pairs + both.friendPairs).toBe(both.side ** 2 / 2);
     expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
   });
 
@@ -599,6 +635,7 @@ describe('losing each other', () => {
     ['tic-tac-toe', TICTACTOE_ID],
     ['pong', PONG_ID],
     ['sea battle, while placing the ships', SEABATTLE_ID],
+    ['card match', MEMORY_4X4_ID],
   ])('debug_link cut for 6 s shows reconnecting, then the match goes on: %s', (_, id) => {
     const s = hosting();
     start(s, id);
