@@ -20,7 +20,7 @@ Until it is applied, your friend is simulated and runs inside your own app.
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
 | `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
-| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets) and Card Match (turn-based, 4×4 or 6×6 cards). |
+| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets), Card Match (turn-based, 4×4 or 6×6 cards) and Darts (turn-based, 501 with a double to finish). |
 | `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
 | `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
@@ -58,7 +58,7 @@ Runtime:
 | `expo` | ~58.1.2 | build and native modules |
 | `expo-dev-client` | ~58.0.22 | the dev build |
 | `react`, `react-native` | 19.3.0, 0.88.2 | the screens |
-| `@shopify/react-native-skia` | 2.14.0 | draws Pong |
+| `@shopify/react-native-skia` | 2.14.0 | draws Pong and the dartboard |
 | `react-native-reanimated` | 4.7.1 | animations on the UI thread |
 | `react-native-worklets` | 0.13.3 | the worker thread the games run on |
 | `zustand` | ^5.1.1 | which screen is shown, and what is on it |
@@ -246,6 +246,30 @@ Both phones deal the cards from the seed they agreed on, so a modified app could
 show the whole board. That is accepted: the players sit next to each other, and
 nothing stops a cheat from writing the cards down.
 
+### Darts
+
+501 with a double to finish. The players throw **one dart each**, in turn.
+
+- **Aiming:** the crosshair goes from side to side by itself. Touch the screen
+  anywhere to stop it there. It then goes up and down.
+- **Throwing:** touch again. The dart lands where the crosshair was when your
+  finger came down. It leaves at once and flies for 0.13 s, and then it is your
+  friend's turn. Nothing else makes you wait.
+- **Points:** the number of the sector, times two in the narrow outer ring and
+  times three in the narrow inner one. The ring around the middle is 25, the
+  bullseye 50.
+- **Winning:** get from 501 to exactly zero, the last dart in a double. The
+  bullseye counts as double 25. A dart that goes below zero, leaves 1, or gets to
+  zero without a double is a **bust**: it does not count.
+
+The rings have the measurements of the World Darts Federation, with the source in
+`games/darts/board.ts`. Only the landing point goes over the wire. Both phones work
+out the score and the flight from it, in whole numbers, so they always agree. A
+modified app could always hit, which is accepted as in Card Match.
+
+How fast the crosshair moves is `SWEEP` in `games/darts/aim.ts`. Nobody has tuned it
+by hand on a phone yet.
+
 ### The simulated friend
 
 It is called Robot, and it has a whole phone of its own inside your app: its own
@@ -256,7 +280,7 @@ radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
   choice: always best of 3.
 - **Choosing a game:** it agrees to yours after 1.5 s. If you take longer than 4 s
   it chooses first: tic-tac-toe, then Pong, then Sea Battle, then Card Match in
-  both sizes, and so on in turn. Nothing starts until you agree too.
+  both sizes, then Darts, and so on in turn. Nothing starts until you agree too.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
@@ -383,6 +407,8 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `ui/__tests__/seaBattle.determinism.test.ts` | Whole Sea Battle matches over `FakeTransport`, per latency profile and with reordering: both phones agree, and the log replays to the same state. Also every way to cheat, from either side. |
 | `games/memory/__tests__/replay.determinism.test.ts` | Recorded Card Match rounds with pinned final hashes, and 125 random ones full of inputs the rules must ignore, most of all while a miss is showing (2,500 in `:full`). |
 | `ui/__tests__/memory.determinism.test.ts` | Whole Card Match matches in both sizes over `FakeTransport`, per latency profile and with reordering: both phones deal the same cards and agree throughout, and the log replays to the same state. Also that nobody gets a tap in while a miss is showing. |
+| `games/darts/__tests__/replay.determinism.test.ts` | Recorded darts rounds with pinned final hashes, one with busts and inputs the rules must ignore, and 100 random ones (2,000 in `:full`). |
+| `ui/__tests__/darts.determinism.test.ts` | Whole darts matches over `FakeTransport`, per latency profile and with reordering: both phones show the same flight and the same score for every dart, and the log replays to the same state. Also that the thrower's own dart is there at once, whatever the link is like. |
 | `framework/__tests__/deadline.determinism.test.ts` | A turn-based game in which something happens at a tick of its own, without a move. Both phones get there by themselves and agree at the next move. |
 | `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
 | `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |

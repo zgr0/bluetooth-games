@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { linkStage } from '../../framework/room/linkStage';
 import { REDIAL_MS, Room } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
+import { landingPoint, scoreAt } from '../../games/darts/board';
+import { dartsBot } from '../../games/darts/bot';
+import { DARTS_ID, type DartsView } from '../../games/darts/darts';
+import { applyDart } from '../../games/darts/rules501';
 import { memoryBot } from '../../games/memory/bot';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID, type MemoryView } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
@@ -85,6 +89,15 @@ const matcher = (s: Screens) => {
     if (view == null || !playing(s.view())) return;
     bot.watch(view);
     if (view.isMyTurn) s.send({ type: 'move', intent: { cell: bot.choose(view) } });
+  };
+};
+
+/** A player of darts, who throws at once whenever it can. */
+const thrower = (s: Screens) => {
+  const bot = dartsBot(3);
+  return () => {
+    const view = s.view().game?.board as DartsView | null | undefined;
+    if (view != null && playing(s.view()) && view.isMyTurn) s.send({ type: 'move', intent: bot(view) });
   };
 };
 
@@ -422,7 +435,7 @@ describe('choosing with the simulated friend', () => {
 
   it.each(MEET)('as the %s: it chooses a game if we take long, another one each time, and nothing starts before we agree', (_, meet) => {
     const s = meet();
-    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, TICTACTOE_ID]) {
+    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, TICTACTOE_ID]) {
       expect(s.view().room!.pick).toEqual({ mine: null, theirs: null, bestOf: 3 });
       s.until('its choice', (v) => v.room!.pick.theirs !== null, 6000);
       expect(s.view().room!.pick.theirs).toBe(id);
@@ -516,6 +529,50 @@ describe('playing', () => {
     const both = s.view().game!.board as MemoryView;
     expect(both.pairs + both.friendPairs).toBe(both.side ** 2 / 2);
     expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it.each([
+    ['host', hosting],
+    ['guest', joined],
+  ] as const)('a best of 3 of darts plays to series_over as the %s: one dart each in turn, and every score follows from the dart on the screen', (_, meet) => {
+    const s = meet();
+    start(s, DARTS_ID);
+    s.until('series_over', stage('series_over'), 3_600_000, thrower(s));
+    const boards = s.views.filter((v) => v.game?.gameId === DARTS_ID && v.game.board !== null).map((v) => v.game!.board as DartsView);
+    let [darts, rounds] = [0, 1];
+    for (let i = 1; i < boards.length; i++) {
+      const [before, now] = [boards[i - 1]!, boards[i]!];
+      if (now.thrown === before.thrown) continue;
+      if (now.thrown === 0) {
+        rounds++;
+        expect(now).toMatchObject({ remaining: 501, friendRemaining: 501, mine: null, theirs: null });
+        continue;
+      }
+      darts++;
+      expect(now.thrown).toBe(before.thrown + 1);
+      expect(now.last).toBe(before.isMyTurn ? 'mine' : 'theirs');
+      const [left, after, dart] = before.isMyTurn
+        ? [before.remaining, now.remaining, now.mine!]
+        : [before.friendRemaining, now.friendRemaining, now.theirs!];
+      const { x, y } = landingPoint(dart.landing)!;
+      expect(dart.hit).toEqual(scoreAt(x, y));
+      expect(after).toBe(applyDart(left, dart.hit).remaining);
+    }
+    expect(rounds).toBeGreaterThanOrEqual(2);
+    expect(darts).toBeGreaterThan(36);
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it('our dart is on our screen within one tick of the tap, as the guest too', () => {
+    for (const meet of [hosting, joined]) {
+      const s = meet({ profile: 'bad' });
+      start(s, DARTS_ID);
+      s.until('our turn', (v) => (v.game!.board as DartsView).isMyTurn, 10_000);
+      const { thrown } = s.view().game!.board as DartsView;
+      s.send({ type: 'move', intent: { x: 0, y: 0 } });
+      s.run(17);
+      expect(s.view().game!.board).toMatchObject({ thrown: thrown + 1, last: 'mine', isMyTurn: false, mine: { hit: { bed: 'bull' } } });
+    }
   });
 
   it('a fleet counts once, and only in a round that waits for one', () => {
@@ -636,6 +693,7 @@ describe('losing each other', () => {
     ['pong', PONG_ID],
     ['sea battle, while placing the ships', SEABATTLE_ID],
     ['card match', MEMORY_4X4_ID],
+    ['darts', DARTS_ID],
   ])('debug_link cut for 6 s shows reconnecting, then the match goes on: %s', (_, id) => {
     const s = hosting();
     start(s, id);

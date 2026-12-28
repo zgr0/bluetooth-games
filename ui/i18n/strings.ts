@@ -118,8 +118,8 @@ const en = {
   choseDifferent: 'You chose different games. Agree on one to start.',
   starting: 'Here we go!',
   /** By game id. */
-  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle', 4: 'Card Match 4×4', 5: 'Card Match 6×6' } as Readonly<Record<number, string>>,
-  gameLines: { 1: 'Three in a row wins', 2: 'First to 7 points', 3: 'Find and sink the hidden fleet', 4: 'Find more pairs, 16 cards', 5: 'Find more pairs, 36 cards' } as Readonly<Record<number, string>>,
+  gameNames: { 1: 'Tic-tac-toe', 2: 'Pong', 3: 'Sea Battle', 4: 'Card Match 4×4', 5: 'Card Match 6×6', 6: 'Darts 501' } as Readonly<Record<number, string>>,
+  gameLines: { 1: 'Three in a row wins', 2: 'First to 7 points', 3: 'Find and sink the hidden fleet', 4: 'Find more pairs, 16 cards', 5: 'Find more pairs, 36 cards', 6: 'From 501 to zero, with a double to finish' } as Readonly<Record<number, string>>,
   howManyRounds: 'How many rounds?',
   bestOf: { 1: 'One round', 3: 'Best of 3', 5: 'Best of 5' } satisfies Record<BestOf, string>,
   /** For the guest, who cannot change it. `rounds` is one of bestOf. */
@@ -176,6 +176,21 @@ const en = {
     faceDown: (card: number) => `Card ${card}, face down`,
     faceUp: (card: number, picture: string) => `Card ${card}, ${picture}`,
     taken: { mine: 'yours', theirs: "your friend's" },
+  },
+  darts: {
+    /** Between the two scores. */
+    left: 'left to score',
+    /** Until the first dart. */
+    howTo: 'Touch to stop, touch again to throw',
+    bust: 'Bust! It does not count',
+    /** For screen readers. */
+    board: 'Dartboard',
+    miss: 'Missed the board',
+    bull: 'Bullseye',
+    outer_bull: 'Outer bull',
+    single: (n: number) => `Single ${n}`,
+    double: (n: number) => `Double ${n}`,
+    treble: (n: number) => `Treble ${n}`,
   },
   /** Android's back during a round, because a slide of the thumb can be taken for it. */
   backAgain: 'Press back again to leave',
@@ -362,8 +377,8 @@ const tr: Strings = {
   friendWants: (name, game) => `${name} şunu seçti: ${game}. Sen de seçersen başlar.`,
   choseDifferent: 'Farklı oyunlar seçtiniz. Başlamak için aynı oyunu seçin.',
   starting: 'Başlıyoruz!',
-  gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı', 4: 'Kart Eşleştirme 4×4', 5: 'Kart Eşleştirme 6×6' },
-  gameLines: { 1: 'Üç işareti yan yana getiren kazanır', 2: '7 sayıya ulaşan kazanır', 3: 'Gizli filoyu bul ve batır', 4: '16 kartta daha çok çift bul', 5: '36 kartta daha çok çift bul' },
+  gameNames: { 1: 'XOX', 2: 'Pong', 3: 'Amiral Battı', 4: 'Kart Eşleştirme 4×4', 5: 'Kart Eşleştirme 6×6', 6: 'Dart 501' },
+  gameLines: { 1: 'Üç işareti yan yana getiren kazanır', 2: '7 sayıya ulaşan kazanır', 3: 'Gizli filoyu bul ve batır', 4: '16 kartta daha çok çift bul', 5: '36 kartta daha çok çift bul', 6: '501’den sıfıra in, duble ile bitir' },
   howManyRounds: 'Kaç el?',
   bestOf: { 1: 'Tek el', 3: '2 el alan kazanır', 5: '3 el alan kazanır' },
   roundsByFriend: (name, rounds) => `${name} belirledi: ${rounds}`,
@@ -410,6 +425,18 @@ const tr: Strings = {
     faceDown: (card) => `${card}. kart, kapalı`,
     faceUp: (card, picture) => `${card}. kart, ${picture}`,
     taken: { mine: 'senin', theirs: 'arkadaşının' },
+  },
+  darts: {
+    left: 'kalan sayı',
+    howTo: 'İlk dokunuş durdurur, ikincisi atar',
+    bust: 'Yandı! Sayılmaz',
+    board: 'Dart tahtası',
+    miss: 'Tahtaya gelmedi',
+    bull: 'Tam orta',
+    outer_bull: 'Orta halka',
+    single: (n) => `Tek ${n}`,
+    double: (n) => `Duble ${n}`,
+    treble: (n) => `Üçlü ${n}`,
   },
   backAgain: 'Ayrılmak için tekrar geri bas',
 

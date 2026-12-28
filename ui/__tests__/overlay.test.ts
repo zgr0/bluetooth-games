@@ -4,6 +4,7 @@ import type { EndReason, Phase } from '../../framework/match/lobbyFsm';
 import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
+import { DARTS_ID } from '../../games/darts/darts';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -139,6 +140,7 @@ it('knows the board of every game, and shows none for one it does not know', () 
   expect(boardOf({ ...game, gameId: PONG_ID, board: null })).toEqual({ kind: 'pong' });
   expect(boardOf({ ...game, gameId: SEABATTLE_ID, board })).toEqual({ kind: 'sea', view: board });
   for (const gameId of [MEMORY_4X4_ID, MEMORY_6X6_ID]) expect(boardOf({ ...game, gameId, board })).toEqual({ kind: 'memory', view: board });
+  expect(boardOf({ ...game, gameId: DARTS_ID, board })).toEqual({ kind: 'darts', view: board });
   expect(boardOf({ ...game, gameId: 99, board })).toBeNull();
   expect(boardOf(null)).toBeNull();
 });

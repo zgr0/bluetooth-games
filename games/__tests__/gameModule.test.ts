@@ -32,13 +32,14 @@ function playRandom(m: TurnGame, seed: number, steps: number, each: (prev: AnySt
   let s = deepFreeze(m.init(seed));
   let r = seed;
   // Beyond the legal ones too. With only a few questions, players run out of them before the end.
-  const codes = isPrivateGame(m) ? 128 : 40;
+  // Every other code is any u16 at all: some games have few inputs, and some use nearly all of them.
+  const code = (bits: number) => bits % (isPrivateGame(m) ? 128 : (bits >>> 16) & 1 ? 40 : 0x10000);
   for (let i = 0; i < steps && !m.isTerminal(s); i++) {
     const t = i * ticksPerStep;
     const inputs = new Uint16Array(PLAYER_COUNT);
     r = xorshift32(r);
-    inputs[0] = r % 3 === 0 ? (r >>> 4) % codes : 0;
-    inputs[1] = r % 3 === 1 ? (r >>> 8) % codes : 0;
+    inputs[0] = r % 3 === 0 ? code(r >>> 4) : 0;
+    inputs[1] = r % 3 === 1 ? code(r >>> 8) : 0;
     // An open question takes nothing but an answer. Whether it is true, the rules cannot know.
     const pending = isPrivateGame(m) ? (s as QaState).pending : null;
     if (pending !== null) inputs[1 - pending.asker] = answerInput((r >>> 12) % 4);

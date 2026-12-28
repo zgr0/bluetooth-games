@@ -1,5 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
+import { DARTS_ID } from '../../games/darts/darts';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -13,7 +14,7 @@ export function GameMark({ id }: { id: number }) {
   return (
     <View style={styles.board} importantForAccessibility="no-hide-descendants">
       {id === TICTACTOE_ID ? <TicTacToe /> : id === PONG_ID ? <Pong /> : id === SEABATTLE_ID ? <SeaBattle /> : null}
-      {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : null}
+      {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : id === DARTS_ID ? <Darts /> : null}
     </View>
   );
 }
@@ -71,6 +72,18 @@ function Cards({ side }: { side: number }) {
   ));
 }
 
+/** Treble ring, bull and one dart. */
+function Darts() {
+  return (
+    <>
+      <View style={[styles.target, { left: 6, top: 6, width: 42, height: 42, borderRadius: 21, borderColor: INK }]} />
+      <View style={[styles.target, { left: 15, top: 15, width: 24, height: 24, borderRadius: 12, borderColor: LINE }]} />
+      <View style={[styles.ball, { left: 23, top: 23, backgroundColor: THEIRS }]} />
+      <View style={[styles.ball, { left: 30, top: 13, backgroundColor: MINE }]} />
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
   board: { width: SIZE, height: SIZE, borderRadius: 12, borderWidth: 1, borderColor: LINE, backgroundColor: '#f6f7f9', overflow: 'hidden' },
   line: { position: 'absolute', backgroundColor: LINE },
@@ -80,5 +93,6 @@ const styles = StyleSheet.create({
   ball: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: INK },
   ship: { position: 'absolute', height: 10, borderRadius: 5, backgroundColor: MINE },
   card: { position: 'absolute', borderRadius: 3, backgroundColor: LINE },
+  target: { position: 'absolute', borderWidth: 4 },
   splash: { position: 'absolute', width: 7, height: 7, borderRadius: 3.5, backgroundColor: LINE },
 });

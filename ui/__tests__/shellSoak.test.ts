@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { RoomCodec } from '../../framework/room/roomMessages';
 import type { BestOf } from '../../framework/room/series';
 import { TickLoop } from '../../framework/tickLoop';
+import { dartsBot } from '../../games/darts/bot';
+import { DARTS_ID, type DartsView } from '../../games/darts/darts';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { randomFleet } from '../../games/seabattle/fleet';
@@ -113,7 +115,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 
   const choose = (theirs: number | null | undefined): ShellCommand =>
     // Mostly what the friend wants, or they would hardly ever play.
-    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID]) });
+    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID]) });
   const inRoom = (theirs: number | null | undefined): ShellCommand =>
     pick<() => ShellCommand>([
       () => ({ type: 'rounds', bestOf: pick<BestOf>([1, 1, 3, 5]) }),
@@ -132,10 +134,14 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
     if (mode === 'idle') app.send(other === 'hosting' ? 'scan' : other === 'scanning' ? 'host' : pick(['host', 'scan']));
     // Two who both host, or both search, have to think again.
     else if (chance(mode === other && mode !== 'room' ? 4 : 40)) wayOut(app);
+    // So would most people, once the app has given up. It seldom comes to that.
+    else if (app.view().room?.link === 'gave_up' && chance(6)) wayOut(app);
     else if (mode === 'scanning' && hosts.length > 0) app.send({ type: 'join', ticket: pick(hosts).ticket });
     else if (mode === 'hosting' && chance(8)) app.send('make_visible');
     else if (mode === 'room' && chance(3)) app.send(inRoom(app.view().room?.pick.theirs));
   };
+
+  const throwAt = dartsBot(seed);
 
   const calmDown = () => {
     fault?.end();
@@ -170,10 +176,20 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
       const cells = sea ? 100 : id === MEMORY_4X4_ID ? 16 : id === MEMORY_6X6_ID ? 36 : 9;
       if (sea && chance(4)) app.send({ type: 'commit', secret: randomFleet(rng.nextU32()) });
       // Many at once, or no round of Sea Battle would come to its end.
-      for (let k = sea ? 12 : 1; k > 0; k--) {
+      for (let k = sea ? 12 : id === DARTS_ID ? 0 : 1; k > 0; k--) {
         app.send({ type: 'move', intent: { cell: rng.range(0, cells - 1) } });
         if (sea) n.run(60);
       }
+    }
+    // One dart each in turn, so both have to be there for it, and it takes many.
+    for (let k = 12; k > 0 && apps.some((app) => app.view().game?.gameId === DARTS_ID); k--) {
+      for (const app of apps) {
+        const { game } = app.view();
+        if (game?.gameId !== DARTS_ID || game.board === null) continue;
+        // Whether it is their turn or not, and now and then to no place at all.
+        app.send({ type: 'move', intent: chance(9) ? { x: rng.range(-1000, 1000), y: NaN } : throwAt(game.board as DartsView) });
+      }
+      n.run(60);
     }
     n.run(chance(4) ? rng.range(500, 6000) : rng.range(0, 250));
     if (i % 40 > 0) continue;
@@ -200,10 +216,15 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 }
 
 describe('two apps, whatever the players and the radio do', () => {
-  it('agree once they are connected, can always leave, and leave nothing behind', () => {
-    const [left, met] = [new Set<string>(), new Set<string>()];
-    for (let seed = 1; seed <= 24; seed++) evening(seed, (['good', 'typical', 'bad'] as const)[seed % 3]!, left, met);
-    // Or the evenings were too quiet to show anything.
+  const [left, met] = [new Set<string>(), new Set<string>()];
+
+  // In parts, or a busy machine would need longer than a test may take.
+  it.each([1, 17, 33])('agree once they are connected, can always leave, and leave nothing behind: 16 evenings from %i', (from) => {
+    for (let seed = from; seed < from + 16; seed++) evening(seed, (['good', 'typical', 'bad'] as const)[seed % 3]!, left, met);
+  });
+
+  // The rarest of these come up in one evening out of ten.
+  it('and the evenings were not too quiet to show anything', () => {
     expect([...met].sort()).toEqual(['lobby', 'match', 'series_over']);
     expect([...left]).toEqual(
       expect.arrayContaining(['hosting', 'scanning', 'joining', 'lobby ok', 'match ok', 'series_over ok', 'match reconnecting', 'match gave_up'])
