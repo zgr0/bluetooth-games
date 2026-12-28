@@ -3,6 +3,7 @@ import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { Action, INK, THEIRS } from '../controls';
 import { useStrings } from '../i18n/useStrings';
+import { nameShown } from '../nameShown';
 import { PairMark } from '../PairMark';
 import { rowsAfter, rowTapCounts, type Row } from '../rowMoves';
 import type { ShellView } from '../shell/shellTypes';
@@ -69,22 +70,26 @@ function Games({ hosts }: { hosts: Hosts }) {
         {s.gamesNearby}
       </Text>
       <View style={[styles.games, { minHeight: most * (height + GAP) - GAP }]}>
-        {hosts.map((h) => (
-          <Tap
-            key={keyOf(h)}
-            style={({ pressed }) => [styles.game, { height }, pressed && styles.pressed]}
-            onPress={() => joinGame(h.ticket)}
-            counts={(down) => rowTapCounts(rows.current, keyOf(h), down)}
-            accessibilityRole="button"
-            accessibilityLabel={`${h.nickname || s.noName}, ${s.gameCode}: ${h.ticket.code.split('').join(' ')}`}>
-            <Text style={styles.name} maxFontSizeMultiplier={MAX_SCALE} numberOfLines={2}>
-              {h.nickname || s.noName}
-            </Text>
-            <Text style={styles.code} maxFontSizeMultiplier={MAX_SCALE} numberOfLines={1}>
-              {h.ticket.code}
-            </Text>
-          </Tap>
-        ))}
+        {hosts.map((h) => {
+          const { code } = h.ticket;
+          const name = nameShown(h.nickname) || s.noName;
+          return (
+            <Tap
+              key={keyOf(h)}
+              style={({ pressed }) => [styles.game, { height }, pressed && styles.pressed]}
+              onPress={() => joinGame(h.ticket)}
+              counts={(down) => rowTapCounts(rows.current, keyOf(h), down)}
+              accessibilityRole="button"
+              accessibilityLabel={`${name}, ${s.gameCode}: ${code.split('').join(' ')}`}>
+              <Text style={styles.name} maxFontSizeMultiplier={MAX_SCALE} numberOfLines={2}>
+                {name}
+              </Text>
+              <Text style={styles.code} maxFontSizeMultiplier={MAX_SCALE} numberOfLines={1}>
+                {code}
+              </Text>
+            </Tap>
+          );
+        })}
       </View>
       {/* The search goes on. */}
       <View style={styles.middle}>

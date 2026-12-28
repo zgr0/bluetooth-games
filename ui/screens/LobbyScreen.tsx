@@ -5,6 +5,7 @@ import type { BestOf } from '../../framework/room/series';
 import { GAMES } from '../../games/registry';
 import { Action, Chip, INK, MINE, MUTED, THEIRS } from '../controls';
 import { useStrings } from '../i18n/useStrings';
+import { nameShown } from '../nameShown';
 import { PairMark } from '../PairMark';
 import { friendHere, isCovered } from '../shell/roomShown';
 import { useShell } from '../shell/store';
@@ -25,7 +26,7 @@ export function LobbyScreen() {
   if (room === null) return null;
   const { peer, pick, notice, link } = room;
   const host = room.me === 0;
-  const friend = peer?.nickname || s.noName;
+  const friend = nameShown(peer?.nickname ?? '') || s.noName;
   const state = here ? s.connected : { ok: s.holdOn, hold_on: s.holdOn, reconnecting: s.reconnecting, gave_up: s.gaveUp }[link];
   return (
     <Page
@@ -42,7 +43,7 @@ export function LobbyScreen() {
         </View>
         <View style={styles.names}>
           <Text style={[styles.name, { color: MINE }]} numberOfLines={2}>
-            {nickname.trim() || s.you}
+            {nameShown(nickname) || s.you}
           </Text>
           <Text style={[styles.name, { color: THEIRS }]} numberOfLines={2}>
             {friend}
