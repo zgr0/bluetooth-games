@@ -135,6 +135,12 @@ const en = {
   roundWon: 'You won this round!',
   roundLost: 'Your friend won this round',
   roundDraw: "Draw! This round doesn't count.",
+  /** After the reveal in a game with secrets: something did not fit. */
+  roundCheated: {
+    mine: 'What you hid and what you answered did not fit in this round. The point goes to your friend.',
+    theirs: 'Your friend cheated in this round. The point is yours!',
+    both: "Both of you cheated. This round doesn't count.",
+  },
   /** For screen readers, which cannot make sense of "2 – 1". */
   scoreSpoken: (mine: number, theirs: number) => `You ${mine}, your friend ${theirs}`,
   cellEmpty: (cell: number) => `Square ${cell}, empty`,
@@ -339,6 +345,11 @@ const tr: Strings = {
   roundWon: 'Bu eli kazandın!',
   roundLost: 'Bu eli arkadaşın kazandı',
   roundDraw: 'Berabere! Bu el sayılmıyor.',
+  roundCheated: {
+    mine: 'Bu elde sakladığınla cevapların birbirini tutmadı. Puan arkadaşının.',
+    theirs: 'Arkadaşın bu elde hile yaptı. Puan senin!',
+    both: 'İkiniz de hile yaptınız. Bu el sayılmıyor.',
+  },
   scoreSpoken: (mine, theirs) => `Sen ${mine}, arkadaşın ${theirs}`,
   cellEmpty: (cell) => `${cell}. kare, boş`,
   cellTaken: (cell, mark) => `${cell}. kare, ${mark}`,

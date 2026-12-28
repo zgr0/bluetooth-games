@@ -1,6 +1,6 @@
 # Wire format
 
-Protocol version: **4**
+Protocol version: **5**
 
 Any change to what the encoder writes must bump `PROTOCOL_VERSION`
 (`protocol/constants.ts`) and update this file in the same commit
@@ -90,8 +90,8 @@ frame per pump, so messages below are always separate frames.
 
 ```
 A (intent host)                         B (intent guest)
-  HELLO(v4, host, nonceA)  ───────►
-                           ◄───────  HELLO(v4, guest, nonceB)
+  HELLO(v5, host, nonceA)  ───────►
+                           ◄───────  HELLO(v5, guest, nonceB)
   [roles settled: A host]                [roles settled: B guest]
   WELCOME(seed)            ───────►
                            ◄───────  READY(seed)          B established
@@ -231,6 +231,8 @@ from 0 again.
 | 0x04 | MOVE_NACK   | round u8                                                  | 2     | host    |
 | 0x05 | REMATCH_REQ | round u8 (the round that just ended)                      | 2     | both    |
 | 0x06 | BYE         | reason u8: 0 = leave, 1 = game_mismatch, 2 = desync       | 2     | both    |
+| 0x07 | COMMITMENT  | round u8 · digest 32 bytes                                | 34    | both    |
+| 0x08 | REVEAL      | round u8 · nonce 16 bytes · secret 1..73 bytes            | 19..91 | both   |
 
 A message is a `bad_message` if its type is unknown, its length differs from the
 table, or a field is out of range: COMMIT `player` > 1, BYE `reason` > 2,
@@ -253,7 +255,8 @@ room: it sends ROOM_BYE, not a match BYE, and hangs up.
 - `startAt` is the host's clock (u32 ms, wraps) at tick 0 of a realtime round;
   see Realtime inputs. Turn-based games send 0 and ignore it.
 - MOVE_REQ, COMMIT and MOVE_NACK belong to turn-based games only. In a
-  realtime round they are a `bad_message`.
+  realtime round they are a `bad_message`. COMMITMENT and REVEAL belong to games
+  with secrets only (next section); in any other game they are a `bad_message`.
 - `tick` is the host's round tick of the commit; `input` the GameModule
   input code (0 = none); `player` 0 = host, 1 = guest. Commit ticks strictly
   increase within a round (two moves landing in one tick go out on
@@ -275,6 +278,40 @@ room: it sends ROOM_BYE, not a match BYE, and hangs up.
   sends anything for this match afterwards, apart from the empty GAME payload
   described under Realtime inputs. To hang up there is ROOM_BYE. A peer
   that just vanishes is reported as a session failure instead.
+
+### Secrets
+
+Since version 5 a turn-based game can have a secret per player
+(`PrivateGameModule`, `framework/match/secretRound.ts`). Its bytes are the game's
+business, at most 73 of them. They are on the wire once, in the REVEAL.
+
+```
+digest = SHA-256(secret bytes ‖ nonce)        nonce: 16 random bytes, new for every round
+```
+
+1. **Commit.** After MATCH_START each phone sends COMMITMENT as soon as its player
+   has chosen. A phone neither sends nor accepts a move before it has both digests.
+   The receiver refuses a second COMMITMENT for a round, and one that equals its
+   own: whoever copies a digest could copy the REVEAL as well.
+2. **Play.** Only questions and answers are played, as inputs of MOVE_REQ and COMMIT:
+   0x0001..0x7fff is a question, 0x8000 + value the answer to the open one. The
+   asked phone answers by itself. `hashAfter` covers all questions and answers, but
+   no secret. A guest refuses a COMMIT in its name that is not the MOVE_REQ it has
+   open.
+3. **Reveal.** Once the terminal state is committed, both send REVEAL. Each phone
+   checks the digest, whether the rules allow the secret, and every answer its owner
+   gave. If anything does not fit, the round ends as `cheated` instead of the game's
+   own result, and the other player gets the point; if both cheated, nobody does.
+   The phones do not tell each other the verdict. No REVEAL counts as cheating too,
+   but only 1200 ticks (20 s) after the peer has ACKed everything it was sent. By then
+   an honest peer's REVEAL has arrived or its session has failed.
+
+What this section calls refused is a `bad_message`, and so are a move before both
+digests are there and a REVEAL before the terminal state. A MOVE_REQ that arrives
+after it lost the race and is ignored. So is a REVEAL that comes after the timeout.
+
+A session that dies takes the round with it, digests included, and so does a BYE,
+also during the reveal: nobody gets the point. The next round starts with new nonces.
 
 ### Seeds
 
@@ -513,3 +550,4 @@ the bytes on the wire, so none required a version bump.
 | 2       | framework match messages inside RELIABLE (MATCH_START, MOVE_REQ, COMMIT, MOVE_NACK, REMATCH_REQ, BYE); frames unchanged. v1 builds would connect and never answer MATCH_START, so they are refused at the handshake |
 | 3       | realtime games: MATCH_START gains `startAt` (8 → 12 bytes), GAME payload layout defined (inputs, acks, hashes); frames unchanged |
 | 4       | lobby messages inside RELIABLE (ROOM_HELLO, ROOM_REFUSE, ROOM_STATUS, GAME_PICK, MATCH_OPEN, MATCH_READY, SERIES_REMATCH, ROOM_BYE); frames unchanged. A v3 build would connect and never answer ROOM_HELLO, so it is refused at the handshake |
+| 5       | match messages for games with secrets: COMMITMENT, REVEAL, and the input codes for questions and answers; frames and all older messages unchanged. A v4 build would end the room over the first COMMITMENT, so it is refused at the handshake |

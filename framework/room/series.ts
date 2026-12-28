@@ -1,4 +1,4 @@
-import type { GameResult, PlayerIndex } from '../gameModule';
+import { roundWinner, type GameResult, type PlayerIndex } from '../gameModule';
 
 /**
  * The best-of-N score. It is kept apart from any match or session, so it is
@@ -26,10 +26,11 @@ export function newSeries(bestOf: BestOf, wins: readonly [number, number] = [0, 
   return { bestOf, wins: [wins[0], wins[1]], winner };
 }
 
-/** A draw counts for nobody, and nothing counts once the series is decided. */
+/** A draw counts for nobody, a cheat for the friend, and nothing counts once the series is decided. */
 export function applyResult(s: Series, r: GameResult): Series {
-  if (r.kind === 'draw' || s.winner !== null) return s;
+  const player = roundWinner(r);
+  if (player === null || s.winner !== null) return s;
   const wins: [number, number] = [s.wins[0], s.wins[1]];
-  wins[r.player]++;
+  wins[player]++;
   return newSeries(s.bestOf, wins);
 }

@@ -1,6 +1,6 @@
 import type { ProtocolSession, SessionFailure } from '../../protocol/session';
 import type { Unsubscribe } from '../../transport/Transport';
-import type { GameResult, PlayerIndex } from '../gameModule';
+import { roundWinner, type GameResult, type PlayerIndex } from '../gameModule';
 import { seedForRound } from '../sim/seed';
 import { INITIAL_PHASE, transition, type EndReason, type LobbyEvent, type Phase } from './lobbyFsm';
 import { ByeReason, MessageCodec, MsgType, type ByeReasonId, type DecodedMsg } from './messages';
@@ -104,7 +104,8 @@ export class MatchLifecycle {
 
   /** The driver's round reached a terminal state. */
   finishRound(result: GameResult): void {
-    if (result.kind === 'win') this.score_[result.player]++;
+    const winner = roundWinner(result);
+    if (winner !== null) this.score_[winner]++;
     this.go({ type: 'round_finished', result });
     if (this.earlyRematch) this.go({ type: 'rematch_peer' });
   }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { roundWinner } from '../framework/gameModule';
 import type { MatchSnapshot } from '../framework/match/matchController';
 import type { TttView } from '../games/tictactoe/tictactoe';
 import type { ProfileName } from '../transport/fake/profiles';
@@ -106,7 +107,7 @@ function statusText(s: MatchSnapshot<TttView>): string {
       if (s.awaitingHost) return 'Sending your move…';
       return s.view?.isMyTurn ? 'Your turn' : "Friend's turn";
     case 'round_over':
-      return p.result.kind === 'draw' ? 'Draw!' : p.result.player === s.me ? 'You won!' : 'You lost';
+      return roundWinner(p.result) === null ? 'Draw!' : roundWinner(p.result) === s.me ? 'You won!' : 'You lost';
     case 'ended': {
       const m = describeEnd(p.reason, strings('en'));
       return `${m.title}. ${m.body}`;

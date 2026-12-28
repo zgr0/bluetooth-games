@@ -24,7 +24,29 @@ export type Inputs = Uint16Array;
 
 export const PLAYER_COUNT = 2;
 
-export type GameResult = { readonly kind: 'win'; readonly player: PlayerIndex } | { readonly kind: 'draw' };
+/** What the reveal of a private round proved. See PrivateGameModule. */
+export type CheatReason =
+  /** The revealed secret is not the one committed to. */
+  | 'commitment'
+  /** It is, but the rules do not allow such a secret, or it cannot be read. */
+  | 'illegal'
+  /** An answer given during the round does not fit the secret. */
+  | 'answer'
+  /** No reveal came, although the link was fine. */
+  | 'withheld';
+
+/** `cheated` comes only from the framework, never from a game's own `result()`. */
+export type GameResult =
+  | { readonly kind: 'win'; readonly player: PlayerIndex }
+  | { readonly kind: 'draw' }
+  | { readonly kind: 'cheated'; readonly player: PlayerIndex | 'both'; readonly reason: CheatReason };
+
+/** Who gets the point: the winner, or whoever was cheated. Null if nobody does. */
+export function roundWinner(r: GameResult): PlayerIndex | null {
+  if (r.kind === 'win') return r.player;
+  if (r.kind === 'cheated' && r.player !== 'both') return r.player === 0 ? 1 : 0;
+  return null;
+}
 
 /** What both kinds of game have in common. */
 interface GameBase<S, I> {
@@ -81,6 +103,75 @@ export interface GameModule<S, V, I> extends GameBase<S, I> {
   };
 }
 
+/** One question and its answer. Never changes once it is in the log. */
+export type QaEntry = {
+  /** Round tick of the answer. */
+  readonly tick: number;
+  readonly asker: PlayerIndex;
+  /** 1..0x7fff */
+  readonly question: number;
+  /** 0..0x7fff */
+  readonly answer: number;
+};
+
+/** The part of a private game's shared state that the framework reads. */
+export type QaState = {
+  /** Asked and not answered yet. Nothing else can happen until it is. */
+  readonly pending: { readonly asker: PlayerIndex; readonly question: number } | null;
+  /** Every answer so far, oldest first. */
+  readonly log: readonly QaEntry[];
+};
+
+/** Largest encoded secret: with its nonce it must fit one RELIABLE message. */
+export const MAX_SECRET_BYTES = 73;
+
+/**
+ * What the framework must know about a player's secret (P). All pure, and none
+ * may throw: at the reveal they are run on whatever the friend has sent.
+ */
+export interface SecretRules<P> {
+  /** Upper bound of `encode` output, 1..MAX_SECRET_BYTES. */
+  readonly maxBytes: number;
+
+  /** Whether the rules allow this secret, e.g. a fleet without overlaps. */
+  isLegal(secret: Readonly<P>): boolean;
+
+  /** Canonical bytes into `out`; returns bytes written, at least 1. These are what the commitment covers. */
+  encode(secret: Readonly<P>, out: Uint8Array): number;
+
+  /** Null if no `encode` could have written this. Must not keep `bytes`. */
+  decode(bytes: Uint8Array): P | null;
+
+  /**
+   * The true answer (0..0x7fff) to `question`. `prior` are the questions this
+   * secret's owner has answered before, for answers like "hit and sunk".
+   * Runs during the round, and again at the reveal to check every answer.
+   */
+  answer(secret: Readonly<P>, question: number, prior: readonly QaEntry[]): number;
+}
+
+/**
+ * A turn-based game in which each player holds a secret. Build it with
+ * `privateGame` (framework/sim/privateGame.ts), which does the bookkeeping.
+ *
+ * S is what both phones know, and is simulated and hashed as in any other game.
+ * The secret is not in it: `step` and `serialize` never get to see one, so no game
+ * can leak it through them. It leaves the phone once, after the round is decided.
+ *
+ *   commit:  each phone sends SHA-256(secret bytes ‖ nonce)
+ *   play:    a player asks, the friend's phone answers by itself
+ *   reveal:  both send secret and nonce, and each checks the other's commitment
+ *            and answers. What does not fit ends the round as `cheated`.
+ */
+export interface PrivateGameModule<S extends QaState, V, I, P> extends GameModule<S, V, I> {
+  readonly secret: SecretRules<P>;
+
+  readonly render: {
+    /** `own` is the viewer's secret, null until it is committed. */
+    view(state: Readonly<S>, viewer: PlayerIndex, own?: Readonly<P> | null): V;
+  };
+}
+
 /**
  * A realtime game, run by RealtimeController.
  *
@@ -114,3 +205,8 @@ export interface RealtimeGameModule<S, I> extends GameBase<S, I> {
 
 /** Erased form for registries and the framework, which never look inside S/V/I. */
 export type AnyGameModule = GameModule<any, any, any> | RealtimeGameModule<any, any>;
+
+/** Whether this game has secrets. The registry has erased what kind. */
+export function isPrivateGame(m: AnyGameModule): m is PrivateGameModule<any, any, any, any> {
+  return 'secret' in m;
+}

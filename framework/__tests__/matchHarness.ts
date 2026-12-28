@@ -5,7 +5,7 @@ import { deriveSeed, Xorshift32 } from '../../transport/fake/prng';
 import type { LinkOptions, ProfileName } from '../../transport/fake/profiles';
 import { VirtualScheduler } from '../../transport/fake/scheduler';
 import type { GameModule } from '../gameModule';
-import { MatchController } from '../match/matchController';
+import { MatchController, type MatchSession } from '../match/matchController';
 import { TickLoop } from '../tickLoop';
 
 export type MatchPairOpts<S, V, I> = {
@@ -14,7 +14,31 @@ export type MatchPairOpts<S, V, I> = {
   options?: ProfileName | Partial<LinkOptions>;
   seed?: number;
   guestVersion?: number;
+  /** How a cheater's phone changes a reliable message on its way out. Null: it is never sent, but the phone believes it was. */
+  hostSends?: Tamper;
+  guestSends?: Tamper;
 };
+
+export type Tamper = (bytes: Uint8Array) => Uint8Array | null;
+
+function tampered(s: ProtocolSession, change: Tamper | undefined): MatchSession {
+  if (change === undefined) return s;
+  return {
+    onEstablished: (cb) => s.onEstablished(cb),
+    onReliable: (cb) => s.onReliable(cb),
+    onFailed: (cb) => s.onFailed(cb),
+    pendingReliable: () => s.pendingReliable(),
+    close: () => s.close(),
+    role: () => s.role(),
+    seed: () => s.seed(),
+    state: () => s.state(),
+    failure: () => s.failure(),
+    sendReliable: (bytes) => {
+      const b = change(bytes.slice());
+      return b === null ? { ok: true, value: 0 } : s.sendReliable(b);
+    },
+  };
+}
 
 /**
  * Host + guest MatchControllers over a FakeTransport link, each driven by its
@@ -35,8 +59,8 @@ export function matchPair<S, V, I>(o: MatchPairOpts<S, V, I>) {
     entropy: () => rb.nextU32(),
     version: o.guestVersion,
   });
-  const host = new MatchController(hostSession, o.host);
-  const guest = new MatchController(guestSession, o.guest ?? o.host);
+  const host = new MatchController(tampered(hostSession, o.hostSends), o.host, () => ra.nextU32());
+  const guest = new MatchController(tampered(guestSession, o.guestSends), o.guest ?? o.host, () => rb.nextU32());
 
   let beforeTick: ((tick: number) => void) | null = null;
   const hostLoop = new TickLoop({

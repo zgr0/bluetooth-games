@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import type { GameResult, PlayerIndex } from '../../framework/gameModule';
+import { roundWinner, type GameResult, type PlayerIndex } from '../../framework/gameModule';
 import { Action, INK, MINE, MUTED, THEIRS } from '../controls';
 import type { Strings } from '../i18n/strings';
 import { useStrings } from '../i18n/useStrings';
@@ -33,9 +33,10 @@ export function SeriesPanel() {
 
   const { me, series, rematch } = room;
   const gone = friendGone(view);
-  const won = winner(kind === 'decided' ? series.winner : null, result) === me;
+  const winner = kind === 'decided' ? series.winner : result && roundWinner(result);
+  const won = winner === me;
   const title = kind === 'decided' ? (won ? s.matchWon : s.matchLost) : roundTitle(result, me, s);
-  const color = kind === 'next' && result?.kind === 'draw' ? INK : won ? MINE : THEIRS;
+  const color = winner === null ? INK : won ? MINE : THEIRS;
   const phase = game?.phase;
   const ready = phase?.kind === 'round_over' && phase.localRematch;
   // Until the friend is back. And a match that has ended is not coming back: the
@@ -74,13 +75,8 @@ export function SeriesPanel() {
   );
 }
 
-/** Who has won what the panel is about, if anybody has. */
-function winner(match: PlayerIndex | null, round: GameResult | null): PlayerIndex | null {
-  if (match !== null) return match;
-  return round?.kind === 'win' ? round.player : null;
-}
-
 function roundTitle(r: GameResult | null, me: PlayerIndex, s: Strings): string {
+  if (r?.kind === 'cheated') return r.player === 'both' ? s.roundCheated.both : r.player === me ? s.roundCheated.mine : s.roundCheated.theirs;
   if (r?.kind !== 'win') return s.roundDraw;
   return r.player === me ? s.roundWon : s.roundLost;
 }

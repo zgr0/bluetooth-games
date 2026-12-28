@@ -8,7 +8,7 @@ Bluetooth Classic **RFCOMM** carries the game data (~20–40 ms round trip).
 BLE is only used to find the other phone. iOS is out of scope, because it
 cannot do RFCOMM.
 
-## Status (v0.1.0, wire protocol v4)
+## Status (v0.1.0, wire protocol v5)
 
 **Two real phones cannot play each other yet.** The native Bluetooth module is
 not there. It is written down as a proposal, with the code and a checklist for
@@ -355,6 +355,8 @@ These are not part of the determinism suite, but run in `npm test`:
 
 | File | What it simulates |
 |---|---|
+| `framework/__tests__/private.determinism.test.ts` | Whole matches of a game with secrets, per latency profile and with reordering. Both phones agree, and the recorded input log replays to the same state. |
+| `framework/__tests__/private.test.ts` | Cheating in such a game: tampered reveals, lying answers, copied digests, no reveal at all. Also that no secret is on the wire early, and that a link cut mid-commitment leaves nothing behind. |
 | `framework/__tests__/room.test.ts` | Two rooms over `FakeTransport`: lobby, matches, series, rematch, leaving, and strangers who call. |
 | `framework/__tests__/roomReconnect.test.ts` | The link drops in the lobby, in a round, between rounds and at the end of a series. Both phones must go on with the same score. |
 | `framework/__tests__/joinFlow.test.ts` | From the code to the right host, among phones with the same name and phones that do not answer. |

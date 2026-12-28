@@ -13,8 +13,11 @@
  * v4: lobby messages (nickname, game choice, series) inside RELIABLE payloads
  * (framework/room/roomMessages.ts). A v3 build would connect and never answer
  * ROOM_HELLO.
+ *
+ * v5: games with secrets. Match messages COMMITMENT and REVEAL
+ * (framework/match/messages.ts). A v4 build would end the room over the first one.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** 'B','T' — lets a HELLO from a non-peer be told apart from a version mismatch. */
 export const MAGIC_0 = 0x42;

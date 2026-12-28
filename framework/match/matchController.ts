@@ -1,17 +1,30 @@
 import type { Unsubscribe } from '../../transport/Transport';
-import { PLAYER_COUNT, type GameModule, type PlayerIndex } from '../gameModule';
+import { isPrivateGame, PLAYER_COUNT, type GameModule, type PlayerIndex, type PrivateGameModule, type QaState } from '../gameModule';
 import { hashState } from '../sim/hash';
+import { answerInput } from '../sim/privateGame';
 import type { InputEvent } from '../sim/replay';
 import type { Phase } from './lobbyFsm';
 import { MatchLifecycle, type LifecycleSession } from './matchLifecycle';
 import { MsgType, type DecodedMsg } from './messages';
+import { SecretRound, type SecretStage } from './secretRound';
 
 export { BYE_ACK_TIMEOUT_TICKS, PEER_BYE_LINGER_TICKS } from './matchLifecycle';
+export { REVEAL_TIMEOUT_TICKS } from './secretRound';
 
 /** The slice of ProtocolSession the turn loop uses. */
 export type MatchSession = LifecycleSession;
 
-export type MatchSnapshot<V> = {
+/** Of a game with secrets, during a round and until the next one. The phase is `playing` in every stage. */
+export type SecretSnapshot<P> = {
+  readonly stage: SecretStage;
+  /** Null until `commitSecret`. */
+  readonly mine: Readonly<P> | null;
+  readonly peerCommitted: boolean;
+  /** Null until the friend's reveal. Not to be trusted if the round ended as `cheated`. */
+  readonly theirs: Readonly<P> | null;
+};
+
+export type MatchSnapshot<V, P = unknown> = {
   readonly phase: Phase;
   /** 0 = host, 1 = guest; null until roles are settled. */
   readonly me: PlayerIndex | null;
@@ -21,6 +34,8 @@ export type MatchSnapshot<V> = {
   readonly view: V | null;
   /** Guest only: a move was sent and the host has not answered yet. */
   readonly awaitingHost: boolean;
+  /** Null for a game without secrets, and without a round. */
+  readonly secret: SecretSnapshot<P> | null;
 };
 
 /**
@@ -37,28 +52,43 @@ export type MatchSnapshot<V> = {
  * Lifecycle (rounds, rematch, leave, link loss) lives in MatchLifecycle, not
  * in the game: the game only ever sees init/step.
  *
+ * A game with secrets (PrivateGameModule) has two more steps in every round:
+ * `commitSecret` before the first move, and after the last one a reveal that both
+ * phones check. Questions to our player are answered here, from the secret, so
+ * the UI cannot get an answer wrong. SecretRound knows the rules of all that.
+ *
  * Call `update(tick)` once per TickLoop tick, before `session.pump(tick)`,
  * and make sure the pump runs even if update throws (see TickLoopConfig).
  */
-export class MatchController<S, V, I> {
+export class MatchController<S, V, I, P = unknown> {
   private readonly life: MatchLifecycle;
   private state: S | null = null;
   private predicted: S | null = null;
+  /** The input behind `predicted`. */
+  private sentInput = 0;
   private log: InputEvent[] = [];
 
   private roundStartTick = 0;
   /** Round tick of the last commit; -1 before the first of the round. */
   private lastCommitTick = -1;
 
+  /** The same module, if it has secrets. */
+  private readonly priv: PrivateGameModule<S & QaState, V, I, P> | null;
+  private secrets: SecretRound<P> | null = null;
+
   private readonly inputs = new Uint16Array(PLAYER_COUNT);
   private readonly scratch: Uint8Array;
-  private readonly listeners: ((s: MatchSnapshot<V>) => void)[] = [];
-  private snap: MatchSnapshot<V> | null = null;
+  private readonly listeners: ((s: MatchSnapshot<V, P>) => void)[] = [];
+  private snap: MatchSnapshot<V, P> | null = null;
 
   constructor(
-    session: MatchSession,
-    private readonly module: GameModule<S, V, I>
+    private readonly session: MatchSession,
+    private readonly module: GameModule<S, V, I>,
+    /** Random u32s for the nonces; needed for a game with secrets. See RoomConfig.entropy. */
+    private readonly entropy?: () => number
   ) {
+    this.priv = isPrivateGame(module) ? module : null;
+    if (this.priv !== null && entropy === undefined) throw new RangeError(`${module.name} has secrets, so it needs entropy`);
     this.scratch = new Uint8Array(module.maxStateBytes);
     this.life = new MatchLifecycle(session, module, {
       chooseStartAt: () => 0,
@@ -74,6 +104,21 @@ export class MatchController<S, V, I> {
   /** Once per tick, before `session.pump(tick)`. */
   update(tick: number): void {
     this.life.update(tick);
+    if (this.secrets !== null) this.updateSecrets(this.secrets);
+  }
+
+  /**
+   * Fix the local player's secret for this round. False if there is no round that
+   * waits for one, or the rules forbid it. There is no way back: the friend has
+   * the digest.
+   */
+  commitSecret(secret: Readonly<P>): boolean {
+    if (this.life.phase().kind !== 'playing') return false;
+    const digest = this.secrets?.commit(secret) ?? null;
+    if (digest === null) return false;
+    if (!this.life.send(this.life.codec.commitment(this.life.round(), digest))) return false;
+    this.changed();
+    return true;
   }
 
   /** Local player's move. False if it is not a legal move right now (nothing is sent). */
@@ -81,14 +126,18 @@ export class MatchController<S, V, I> {
     const me = this.life.me();
     if (this.life.phase().kind !== 'playing' || this.state === null || me === null) return false;
     const input = this.module.encodeInput(intent);
-    if (input === 0) return false;
-    if (me === 0) return this.hostApply(0, input);
+    if (input === 0 || !this.movesAllowed()) return false;
+    return me === 0 ? this.hostApply(0, input) : this.guestSend(input);
+  }
 
+  /** Guest: show a move at once and ask the host for it. */
+  private guestSend(input: number): boolean {
     if (this.predicted !== null) return false; // one move in flight at a time
-    const next = this.stepWith(this.state, 1, input, this.roundTick());
+    const next = this.stepWith(this.state!, 1, input, this.roundTick());
     if (next === this.state) return false;
     if (!this.life.send(this.life.codec.moveReq(this.life.round(), input))) return false;
     this.predicted = next;
+    this.sentInput = input;
     this.changed();
     return true;
   }
@@ -109,7 +158,7 @@ export class MatchController<S, V, I> {
 
   // --- reading -----------------------------------------------------------------
 
-  snapshot(): MatchSnapshot<V> {
+  snapshot(): MatchSnapshot<V, P> {
     if (this.snap) return this.snap;
     const shown = this.predicted ?? this.state;
     const me = this.life.me();
@@ -117,13 +166,19 @@ export class MatchController<S, V, I> {
       phase: this.life.phase(),
       me,
       score: this.life.score(),
-      view: shown !== null && me !== null ? this.module.render.view(shown, me) : null,
+      view: shown !== null && me !== null ? this.viewOf(shown, me) : null,
       awaitingHost: this.predicted !== null,
+      secret: this.secrets && {
+        stage: this.secrets.stage(),
+        mine: this.secrets.mine(),
+        peerCommitted: this.secrets.peerCommitted(),
+        theirs: this.secrets.theirs(),
+      },
     };
     return this.snap;
   }
 
-  onChange(cb: (s: MatchSnapshot<V>) => void): Unsubscribe {
+  onChange(cb: (s: MatchSnapshot<V, P>) => void): Unsubscribe {
     this.listeners.push(cb);
     return () => {
       const i = this.listeners.indexOf(cb);
@@ -156,6 +211,16 @@ export class MatchController<S, V, I> {
     return this.life.lastTick() - this.roundStartTick;
   }
 
+  private viewOf(s: S, me: PlayerIndex): V {
+    if (this.priv === null) return this.module.render.view(s, me);
+    return this.priv.render.view(s as S & QaState, me, this.secrets?.mine() ?? null);
+  }
+
+  /** Always, in a game without secrets. */
+  private movesAllowed(): boolean {
+    return this.secrets === null || this.secrets.stage() === 'play';
+  }
+
   private stepWith(s: S, player: PlayerIndex, input: number, tick: number): S {
     this.inputs.fill(0);
     this.inputs[player] = input;
@@ -168,6 +233,7 @@ export class MatchController<S, V, I> {
     this.predicted = null;
     this.log = [];
     this.lastCommitTick = -1;
+    this.secrets = this.priv && new SecretRound(this.priv.secret, this.life.me()!, this.entropy!);
   }
 
   /** Host: try a move; commit and broadcast it if `step` accepts it. */
@@ -195,10 +261,40 @@ export class MatchController<S, V, I> {
       // A guest move still in flight lost the race to the round's last
       // commit; the host drops it (round over), so no answer will come.
       this.predicted = null;
-      this.life.finishRound(this.module.result(next)!);
+      if (this.secrets === null) this.life.finishRound(this.module.result(next)!);
+      else this.sendReveal(this.secrets);
     } else {
       this.changed();
     }
+  }
+
+  /** Answer an open question to us. End the round if the friend will not reveal. */
+  private updateSecrets(secrets: SecretRound<P>): void {
+    if (this.life.phase().kind !== 'playing') return;
+    if (secrets.overdue(this.session.pendingReliable() === 0)) {
+      const peer: PlayerIndex = this.life.me() === 0 ? 1 : 0;
+      this.life.finishRound({ kind: 'cheated', player: peer, reason: 'withheld' });
+      return;
+    }
+    // The guest's own question may still be on its way: first that, then the answer.
+    if (secrets.stage() !== 'play' || this.predicted !== null) return;
+    const { pending, log } = this.state as S & QaState;
+    const me = this.life.me()!;
+    if (pending === null || pending.asker === me) return;
+    const input = answerInput(secrets.answer(pending.question, log));
+    if (me === 0) this.hostApply(0, input);
+    else this.guestSend(input);
+  }
+
+  private sendReveal(secrets: SecretRound<P>): void {
+    const { nonce, bytes } = secrets.reveal();
+    if (this.life.send(this.life.codec.reveal(this.life.round(), nonce, bytes))) this.changed();
+  }
+
+  private onReveal(m: Readonly<DecodedMsg>): void {
+    if (this.secrets?.stage() !== 'reveal') return this.life.endBadMessage();
+    const s = this.state as S & QaState;
+    this.life.finishRound(this.secrets.verdict({ nonce: m.nonce, bytes: m.secret }, s.log, this.module.result(s)!));
   }
 
   private onRoundMessage(m: Readonly<DecodedMsg>): void {
@@ -209,6 +305,10 @@ export class MatchController<S, V, I> {
       case MsgType.MOVE_REQ:
         if (!host) return this.life.endBadMessage();
         if (!current) return; // stale round
+        if (!this.movesAllowed()) {
+          // Decided while it was on its way: dropped, as after any last move.
+          return this.secrets!.stage() === 'reveal' ? undefined : this.life.endBadMessage();
+        }
         if (!this.hostApply(1, m.input)) this.life.send(this.life.codec.moveNack(m.round));
         return;
 
@@ -218,11 +318,26 @@ export class MatchController<S, V, I> {
         this.predicted = null;
         return this.changed();
 
+      case MsgType.COMMITMENT:
+        if (this.priv === null) return this.life.endBadMessage();
+        if (!current) return;
+        if (!this.secrets!.onCommitment(m.digest)) return this.life.endBadMessage();
+        return this.changed();
+
+      case MsgType.REVEAL:
+        if (this.priv === null) return this.life.endBadMessage();
+        if (!current) return; // too late: the round has ended without it
+        return this.onReveal(m);
+
       default: {
         // COMMIT
         if (host) return this.life.endBadMessage();
         if (!current) return;
-        if (m.tick <= this.lastCommitTick) return this.life.endBadMessage();
+        if (m.tick <= this.lastCommitTick || !this.movesAllowed()) return this.life.endBadMessage();
+        // With secrets, an answer can prove us a cheat, so the host must not make one up.
+        if (this.secrets !== null && m.player === 1 && (this.predicted === null || m.input !== this.sentInput)) {
+          return this.life.endBadMessage();
+        }
         const s = this.state!;
         const next = this.stepWith(s, m.player, m.input, m.tick);
         // The host accepted this input; if our step() ignores it or lands on a
@@ -236,6 +351,10 @@ export class MatchController<S, V, I> {
 
   private changed(): void {
     this.snap = null;
+    // The match is over or the link is gone: whatever was committed is void.
+    // `secrets` first: on an established session the lifecycle calls this from its
+    // constructor, before we have `life`.
+    if (this.secrets !== null && this.life.phase().kind === 'ended') this.secrets = null;
     if (this.listeners.length === 0) return;
     const s = this.snapshot();
     for (const cb of this.listeners) cb(s);

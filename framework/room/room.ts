@@ -66,6 +66,12 @@ export type RoomConfig = {
   powerSave: boolean;
   connector: PeerConnector;
   clock: Clock;
+  /**
+   * Random u32s. Games with secrets draw their nonces from here, so on a real
+   * phone this must be a secure source (SecureRandom). With Math.random or a
+   * seeded PRNG the friend could work the nonce out, one of these numbers being
+   * in every handshake, and then try all secrets against the digest.
+   */
   entropy: () => number;
   games: readonly AnyGameModule[];
 };
@@ -570,7 +576,7 @@ export class Room {
     const { game } = o;
     const match: RoomMatch = game.realtime
       ? { kind: 'realtime', game, ctl: new RealtimeController(port, game, this.cfg.clock, { mode: 'rollback' }) }
-      : { kind: 'turns', game, ctl: new MatchController(port, game) };
+      : { kind: 'turns', game, ctl: new MatchController(port, game, this.cfg.entropy) };
     this.port = port;
     this.current = match;
     this.counted = false;

@@ -1,3 +1,5 @@
+import { MAX_SECRET_BYTES } from '../gameModule';
+import { DIGEST_BYTES } from '../sha256';
 import { getU16, getU32, putU16, putU32 } from './bytes';
 
 /**
@@ -18,10 +20,16 @@ export const MsgType = {
   MOVE_NACK: 0x04,
   REMATCH_REQ: 0x05,
   BYE: 0x06,
+  COMMITMENT: 0x07,
+  REVEAL: 0x08,
 } as const;
 export type MsgTypeId = (typeof MsgType)[keyof typeof MsgType];
 
-/** Exact total size (type byte included) per type. Anything else is malformed. */
+export const NONCE_BYTES = 16;
+/** REVEAL up to the secret: type, round, nonce. */
+export const REVEAL_HEAD = 2 + NONCE_BYTES;
+
+/** Exact total size (type byte included) per type; for REVEAL the largest. Anything else is malformed. */
 export const MSG_SIZE: Readonly<Record<MsgTypeId, number>> = Object.freeze({
   [MsgType.MATCH_START]: 12,
   [MsgType.MOVE_REQ]: 4,
@@ -29,12 +37,14 @@ export const MSG_SIZE: Readonly<Record<MsgTypeId, number>> = Object.freeze({
   [MsgType.MOVE_NACK]: 2,
   [MsgType.REMATCH_REQ]: 2,
   [MsgType.BYE]: 2,
+  [MsgType.COMMITMENT]: 2 + DIGEST_BYTES,
+  [MsgType.REVEAL]: REVEAL_HEAD + MAX_SECRET_BYTES,
 });
 
 export const ByeReason = { LEAVE: 0, GAME_MISMATCH: 1, DESYNC: 2 } as const;
 export type ByeReasonId = (typeof ByeReason)[keyof typeof ByeReason];
 
-const MAX_MSG = 13;
+const MAX_MSG = REVEAL_HEAD + MAX_SECRET_BYTES;
 
 /** Decoded fields; one reused object. Only the fields of `type` are meaningful. */
 export type DecodedMsg = {
@@ -50,6 +60,11 @@ export type DecodedMsg = {
   input: number;
   hash: number;
   reason: ByeReasonId;
+  /** These three are reused too: copy what must outlive the call. */
+  readonly digest: Uint8Array;
+  readonly nonce: Uint8Array;
+  /** A view of exactly the secret's length. */
+  secret: Uint8Array;
 };
 
 export class MessageCodec {
@@ -67,6 +82,9 @@ export class MessageCodec {
     input: 0,
     hash: 0,
     reason: ByeReason.LEAVE,
+    digest: new Uint8Array(DIGEST_BYTES),
+    nonce: new Uint8Array(NONCE_BYTES),
+    secret: new Uint8Array(0),
   };
 
   constructor() {
@@ -115,6 +133,24 @@ export class MessageCodec {
     return this.short(MsgType.BYE, reason);
   }
 
+  commitment(round: number, digest: Uint8Array): Uint8Array {
+    const b = this.buf;
+    b[0] = MsgType.COMMITMENT;
+    b[1] = round;
+    b.set(digest, 2);
+    return this.views[2 + DIGEST_BYTES]!;
+  }
+
+  /** `secret` is 1..MAX_SECRET_BYTES long. */
+  reveal(round: number, nonce: Uint8Array, secret: Uint8Array): Uint8Array {
+    const b = this.buf;
+    b[0] = MsgType.REVEAL;
+    b[1] = round;
+    b.set(nonce, 2);
+    b.set(secret, REVEAL_HEAD);
+    return this.views[REVEAL_HEAD + secret.length]!;
+  }
+
   private short(type: MsgTypeId, v: number): Uint8Array {
     this.buf[0] = type;
     this.buf[1] = v;
@@ -129,7 +165,8 @@ export class MessageCodec {
     if (length < 1) return false;
     const type = bytes[offset]! as MsgTypeId;
     const size = MSG_SIZE[type];
-    if (size === undefined || length !== size) return false;
+    if (size === undefined) return false;
+    if (type === MsgType.REVEAL ? length <= REVEAL_HEAD || length > size : length !== size) return false;
     const m = this.msg;
     const o = offset;
     m.type = type;
@@ -158,6 +195,16 @@ export class MessageCodec {
       case MsgType.MOVE_NACK:
       case MsgType.REMATCH_REQ:
         m.round = bytes[o + 1]!;
+        return true;
+      case MsgType.COMMITMENT:
+        m.round = bytes[o + 1]!;
+        for (let i = 0; i < DIGEST_BYTES; i++) m.digest[i] = bytes[o + 2 + i]!;
+        return true;
+      case MsgType.REVEAL:
+        m.round = bytes[o + 1]!;
+        for (let i = 0; i < NONCE_BYTES; i++) m.nonce[i] = bytes[o + 2 + i]!;
+        // Once per round, so a copy costs nothing.
+        m.secret = bytes.slice(o + REVEAL_HEAD, o + length);
         return true;
       default: {
         // BYE

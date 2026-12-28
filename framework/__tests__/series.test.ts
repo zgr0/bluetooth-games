@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { GameResult } from '../gameModule';
+import { roundWinner, type GameResult } from '../gameModule';
 import { applyResult, newSeries, winsNeeded, type BestOf } from '../room/series';
 
 const win = (player: 0 | 1): GameResult => ({ kind: 'win', player });
@@ -28,6 +28,15 @@ describe('series', () => {
   it('returns the same object for a draw', () => {
     const s = newSeries(3, [1, 0]);
     expect(applyResult(s, { kind: 'draw' })).toBe(s);
+  });
+
+  it('a proven cheat counts for the friend, and for nobody if both cheated', () => {
+    const cheated = (player: 0 | 1 | 'both'): GameResult => ({ kind: 'cheated', player, reason: 'answer' });
+    const s = newSeries(3);
+    expect(applyResult(s, cheated(0)).wins).toEqual([0, 1]);
+    expect(applyResult(s, cheated(1)).wins).toEqual([1, 0]);
+    expect(applyResult(s, cheated('both'))).toBe(s);
+    expect([win(0), win(1), { kind: 'draw' } as const, cheated(0), cheated('both')].map(roundWinner)).toEqual([0, 1, null, 1, null]);
   });
 
   it('returns the same object for a win after the series is decided', () => {

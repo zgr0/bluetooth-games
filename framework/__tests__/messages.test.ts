@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MAX_RELIABLE_DATA } from '../../protocol/constants';
+import { MAX_SECRET_BYTES } from '../gameModule';
 import { ByeReason, MessageCodec, MSG_SIZE, MsgType } from '../match/messages';
 
 // Byte layouts pinned here are the wire contract in docs/wire-format.md →
@@ -9,6 +10,7 @@ import { ByeReason, MessageCodec, MSG_SIZE, MsgType } from '../match/messages';
 
 const c = new MessageCodec();
 const arr = (b: Uint8Array) => Array.from(b);
+const count = (from: number, n: number) => Uint8Array.from({ length: n }, (_, i) => from + i);
 
 describe('framework match messages', () => {
   it('pins every byte layout', () => {
@@ -18,6 +20,8 @@ describe('framework match messages', () => {
     expect(arr(c.moveNack(4))).toEqual([0x04, 4]);
     expect(arr(c.rematchReq(5))).toEqual([0x05, 5]);
     expect(arr(c.bye(ByeReason.DESYNC))).toEqual([0x06, 2]);
+    expect(arr(c.commitment(3, count(0x10, 32)))).toEqual([0x07, 3, ...count(0x10, 32)]);
+    expect(arr(c.reveal(4, count(0x40, 16), Uint8Array.of(9, 8, 7)))).toEqual([0x08, 4, ...count(0x40, 16), 9, 8, 7]);
   });
 
   it('every message fits a RELIABLE payload and sizes match the table', () => {
@@ -25,6 +29,10 @@ describe('framework match messages', () => {
     expect(c.matchStart(0, 0, 0, 1, 0).length).toBe(MSG_SIZE[MsgType.MATCH_START]);
     expect(c.moveReq(0, 0).length).toBe(MSG_SIZE[MsgType.MOVE_REQ]);
     expect(c.commit(0, 0, 0, 0, 0).length).toBe(MSG_SIZE[MsgType.COMMIT]);
+    expect(c.commitment(0, new Uint8Array(32)).length).toBe(MSG_SIZE[MsgType.COMMITMENT]);
+    // The largest secret fills the payload exactly.
+    expect(c.reveal(0, new Uint8Array(16), new Uint8Array(MAX_SECRET_BYTES)).length).toBe(MAX_RELIABLE_DATA);
+    expect(MSG_SIZE[MsgType.REVEAL]).toBe(MAX_RELIABLE_DATA);
   });
 
   it('round-trips every field, at any offset', () => {
@@ -43,6 +51,10 @@ describe('framework match messages', () => {
     expect(at(c.moveNack(3))).toMatchObject({ type: 4, round: 3 });
     expect(at(c.rematchReq(6))).toMatchObject({ type: 5, round: 6 });
     for (const r of [ByeReason.LEAVE, ByeReason.GAME_MISMATCH, ByeReason.DESYNC]) expect(at(c.bye(r))).toMatchObject({ type: 6, reason: r });
+    expect(at(c.commitment(0xff, count(1, 32)))).toMatchObject({ type: 7, round: 0xff, digest: count(1, 32) });
+    for (const n of [1, 5, MAX_SECRET_BYTES]) {
+      expect(at(c.reveal(8, count(200, 16), count(3, n)))).toMatchObject({ type: 8, round: 8, nonce: count(200, 16), secret: count(3, n) });
+    }
   });
 
   it('rejects unknown types, wrong lengths and out-of-range fields; never throws', () => {
@@ -51,6 +63,11 @@ describe('framework match messages', () => {
     no([]);
     no([0x00]);
     no([0x07, 0]);
+    no([0x07, ...new Array<number>(32).fill(0)]); // short digest
+    no([0x07, ...new Array<number>(34).fill(0)]);
+    no([0x08, ...new Array<number>(17).fill(0)]); // no secret
+    no([0x08, ...new Array<number>(18 + MAX_SECRET_BYTES).fill(0)]); // too long
+    no([0x09, 0]);
     no([0xff, 0, 0]);
     no([0x01, 1, 1, 0, 0, 0, 0, 1]); // MATCH_START as v2 sent it: no startAt
     no([0x01, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 9]); // long
