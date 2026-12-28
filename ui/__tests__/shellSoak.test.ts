@@ -5,6 +5,8 @@ import type { BestOf } from '../../framework/room/series';
 import { TickLoop } from '../../framework/tickLoop';
 import { dartsBot } from '../../games/darts/bot';
 import { DARTS_ID, type DartsView } from '../../games/darts/darts';
+import { CAST, QUESTIONS } from '../../games/findface/cast';
+import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { randomFleet } from '../../games/seabattle/fleet';
@@ -115,7 +117,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 
   const choose = (theirs: number | null | undefined): ShellCommand =>
     // Mostly what the friend wants, or they would hardly ever play.
-    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID]) });
+    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID]) });
   const inRoom = (theirs: number | null | undefined): ShellCommand =>
     pick<() => ShellCommand>([
       () => ({ type: 'rounds', bestOf: pick<BestOf>([1, 1, 3, 5]) }),
@@ -180,6 +182,14 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
         app.send({ type: 'move', intent: { cell: rng.range(0, cells - 1) } });
         if (sea) n.run(60);
       }
+    }
+    for (const app of apps) {
+      if (app.view().game?.gameId !== FINDFACE_ID) continue;
+      if (chance(2)) app.send({ type: 'commit', secret: rng.range(-1, CAST.characters.length) }); // the first and the last are nobody
+      const intent = chance(8)
+        ? { kind: 'guess', character: rng.range(-1, CAST.characters.length) }
+        : { kind: 'ask', question: rng.range(-1, QUESTIONS.length) };
+      app.send({ type: 'move', intent });
     }
     // One dart each in turn, so both have to be there for it, and it takes many.
     for (let k = 12; k > 0 && apps.some((app) => app.view().game?.gameId === DARTS_ID); k--) {

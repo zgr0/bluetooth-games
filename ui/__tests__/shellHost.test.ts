@@ -7,6 +7,9 @@ import { landingPoint, scoreAt } from '../../games/darts/board';
 import { dartsBot } from '../../games/darts/bot';
 import { DARTS_ID, type DartsView } from '../../games/darts/darts';
 import { applyDart } from '../../games/darts/rules501';
+import { faceBot, randomFace } from '../../games/findface/bot';
+import { CAST, traitAnswer } from '../../games/findface/cast';
+import { FINDFACE_ID, type FaceView } from '../../games/findface/findface';
 import { memoryBot } from '../../games/memory/bot';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID, type MemoryView } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
@@ -98,6 +101,19 @@ const thrower = (s: Screens) => {
   return () => {
     const view = s.view().game?.board as DartsView | null | undefined;
     if (view != null && playing(s.view()) && view.isMyTurn) s.send({ type: 'move', intent: bot(view) });
+  };
+};
+
+/** A player of Find the Face: another random character in every round, then a question or the guess whenever it can. */
+const detective = (s: Screens) => {
+  const bot = faceBot(3);
+  let picks = 0;
+  return () => {
+    const { game } = s.view();
+    if (game?.secret == null || !playing(s.view())) return;
+    const view = game.board as FaceView;
+    if (game.secret.stage === 'commit' && !game.secret.ready) s.send({ type: 'commit', secret: randomFace(++picks) });
+    else if (game.secret.stage === 'play' && view.isMyTurn && !view.open) s.send({ type: 'move', intent: bot(view) });
   };
 };
 
@@ -435,7 +451,7 @@ describe('choosing with the simulated friend', () => {
 
   it.each(MEET)('as the %s: it chooses a game if we take long, another one each time, and nothing starts before we agree', (_, meet) => {
     const s = meet();
-    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, TICTACTOE_ID]) {
+    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID, TICTACTOE_ID]) {
       expect(s.view().room!.pick).toEqual({ mine: null, theirs: null, bestOf: 3 });
       s.until('its choice', (v) => v.room!.pick.theirs !== null, 6000);
       expect(s.view().room!.pick.theirs).toBe(id);
@@ -560,6 +576,36 @@ describe('playing', () => {
     }
     expect(rounds).toBeGreaterThanOrEqual(2);
     expect(darts).toBeGreaterThan(36);
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it.each([
+    ['host', hosting],
+    ['guest', joined],
+  ] as const)('a best of 3 of find the face plays to series_over as the %s, and nobody sees whom the friend has picked early', (_, meet) => {
+    const s = meet();
+    start(s, FINDFACE_ID);
+    expect(s.view().game).toMatchObject({ secret: { stage: 'commit', ready: false, theirs: null }, board: { own: -1 } });
+    s.until('the friend has picked', (v) => v.game!.secret!.friendReady, 3000);
+    expect(s.view().game!.secret!.stage).toBe('commit'); // it waits for us, however long that takes
+
+    const from = s.views.length;
+    s.until('series_over', stage('series_over'), 1_200_000, detective(s));
+    const rounds = s.views.slice(from).filter((v) => v.game?.phase.kind === 'round_over' && v.game.secret?.theirs != null);
+    expect(rounds.length).toBeGreaterThan(0);
+    for (const v of s.views) {
+      const { phase, secret } = v.game ?? {};
+      if (phase?.kind === 'playing' && secret) expect(secret.theirs).toBeNull();
+      if (phase?.kind === 'round_over') expect(phase.result.kind).toBe('win');
+    }
+    // Every answer we got is true of the character that the friend shows at the end.
+    for (const { game } of rounds) {
+      const theirs = game!.secret!.theirs as number;
+      const { asked, friendAsked, own } = game!.board as FaceView;
+      expect(CAST.characters[theirs]).toBeDefined();
+      for (const a of asked) expect(a.yes).toBe(traitAnswer(theirs, a.question));
+      for (const a of friendAsked) expect(a.yes).toBe(traitAnswer(own, a.question));
+    }
     expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
   });
 

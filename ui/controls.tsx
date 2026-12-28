@@ -43,13 +43,15 @@ export function Chip({ label, selected, onPress, big }: { label: string; selecte
  * the other way to go, `white` the main action on a coloured screen, and `quiet`
  * the way out.
  */
-export function Action({ label, onPress, color, look, disabled }: {
+export function Action({ label, onPress, color, look, disabled, tight }: {
   label: string;
   onPress: () => void;
   /** Of the button, or of the text where the button itself is light. */
   color: string;
   look: 'solid' | 'soft' | 'white' | 'quiet';
   disabled?: boolean;
+  /** For three in a row, or a name in the label: stays on one line, in smaller letters if it must. */
+  tight?: boolean;
 }) {
   const background = { solid: color, soft: '#fff', white: '#fff', quiet: 'transparent' }[look];
   return (
@@ -61,12 +63,16 @@ export function Action({ label, onPress, color, look, disabled }: {
         { backgroundColor: background },
         look === 'soft' && { borderWidth: 3, borderColor: color },
         look === 'quiet' && styles.actionQuiet,
+        tight && styles.actionTight,
         pressed && styles.pressed,
         disabled && styles.actionDisabled,
       ]}
       accessibilityRole="button"
       accessibilityState={{ disabled: disabled === true }}>
-      <Text style={[styles.actionText, look === 'quiet' && styles.actionTextQuiet, { color: look === 'solid' ? '#fff' : color }]}>
+      <Text
+        numberOfLines={tight ? 1 : undefined}
+        adjustsFontSizeToFit={tight}
+        style={[styles.actionText, look === 'quiet' && styles.actionTextQuiet, { color: look === 'solid' ? '#fff' : color }]}>
         {label}
       </Text>
     </Tap>
@@ -105,6 +111,7 @@ const styles = StyleSheet.create({
   buttonTextSubtle: { color: INK },
   action: { minHeight: 68, borderRadius: 22, paddingHorizontal: 20, paddingVertical: 14, alignItems: 'center', justifyContent: 'center' },
   actionQuiet: { minHeight: TOUCH, paddingVertical: 10 },
+  actionTight: { paddingHorizontal: 8 },
   actionDisabled: { opacity: 0.4 },
   actionText: { fontSize: 22, fontWeight: '800', textAlign: 'center' },
   actionTextQuiet: { fontSize: 18, fontWeight: '700' },

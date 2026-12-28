@@ -1,6 +1,7 @@
 import { StyleSheet, View } from 'react-native';
 
 import { DARTS_ID } from '../../games/darts/darts';
+import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -14,7 +15,7 @@ export function GameMark({ id }: { id: number }) {
   return (
     <View style={styles.board} importantForAccessibility="no-hide-descendants">
       {id === TICTACTOE_ID ? <TicTacToe /> : id === PONG_ID ? <Pong /> : id === SEABATTLE_ID ? <SeaBattle /> : null}
-      {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : id === DARTS_ID ? <Darts /> : null}
+      {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : id === DARTS_ID ? <Darts /> : id === FINDFACE_ID ? <Faces /> : null}
     </View>
   );
 }
@@ -84,6 +85,16 @@ function Darts() {
   );
 }
 
+/** Four people, one of them found and one ruled out. */
+function Faces() {
+  return [LINE, MINE, INK, LINE].map((color, i) => (
+    <View key={i} style={[styles.person, { left: 7 + (i % 2) * 22, top: 7 + Math.floor(i / 2) * 22 }]}>
+      <View style={[styles.head, { backgroundColor: color }]} />
+      <View style={[styles.shoulders, { backgroundColor: color }]} />
+    </View>
+  ));
+}
+
 const styles = StyleSheet.create({
   board: { width: SIZE, height: SIZE, borderRadius: 12, borderWidth: 1, borderColor: LINE, backgroundColor: '#f6f7f9', overflow: 'hidden' },
   line: { position: 'absolute', backgroundColor: LINE },
@@ -94,5 +105,8 @@ const styles = StyleSheet.create({
   ship: { position: 'absolute', height: 10, borderRadius: 5, backgroundColor: MINE },
   card: { position: 'absolute', borderRadius: 3, backgroundColor: LINE },
   target: { position: 'absolute', borderWidth: 4 },
+  person: { position: 'absolute', width: 18, height: 18, alignItems: 'center' },
+  head: { width: 9, height: 9, borderRadius: 4.5 },
+  shoulders: { width: 16, height: 8, marginTop: 1, borderTopLeftRadius: 8, borderTopRightRadius: 8 },
   splash: { position: 'absolute', width: 7, height: 7, borderRadius: 3.5, backgroundColor: LINE },
 });

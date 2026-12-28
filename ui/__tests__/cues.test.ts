@@ -8,6 +8,7 @@ import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
 import { DARTS_ID } from '../../games/darts/darts';
+import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID } from '../../games/memory/memory';
 import { PONG_ID } from '../../games/pong/pong';
 import { SEABATTLE_ID } from '../../games/seabattle/seabattle';
@@ -46,6 +47,8 @@ const sea = (isMyTurn: boolean, hits = 0, stage: 'commit' | 'play' | 'reveal' = 
   inMatch({ gameId: SEABATTLE_ID, board: { isMyTurn, hits }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
 const cards = (isMyTurn: boolean, pairs: number, friendPairs = 0) => inMatch({ gameId: MEMORY_4X4_ID, board: { isMyTurn, pairs, friendPairs } });
 const darts = (isMyTurn: boolean, thrown: number) => inMatch({ gameId: DARTS_ID, board: { isMyTurn, thrown } });
+const faces = (isMyTurn: boolean, stage: 'commit' | 'play' = 'play') =>
+  inMatch({ gameId: FINDFACE_ID, board: { isMyTurn }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
 const wins = (a: number, b: number) => ({ series: newSeries(3, [a, b]) });
 
 describe('cuesFor', () => {
@@ -62,6 +65,8 @@ describe('cuesFor', () => {
     ['we have found a pair', cards(true, 2), cards(true, 3), 'point'],
     ['the friend’s miss is turned back', cards(false, 2, 1), cards(true, 2, 1), 'your_turn'],
     ['the friend’s dart has landed', darts(false, 3), darts(true, 4), 'your_turn'],
+    ['both have picked a face, and we begin', faces(true, 'commit'), faces(true), 'your_turn'],
+    ['the friend has asked', faces(false), faces(true), 'your_turn'],
     ['we win a round', pong(6, 3), pong(7, 3, wins(1, 0), over(0)), 'win'],
     ['we lose a round', pong(3, 6), pong(3, 7, wins(0, 1), over(1)), 'lose'],
     ['the guest wins a round', pong(3, 6, { me: 1 }), pong(3, 7, { me: 1, ...wins(0, 1) }, over(1)), 'win'],
@@ -91,6 +96,7 @@ describe('cuesFor', () => {
     ['the friend has found a pair', cards(false, 2, 1), cards(false, 2, 2)],
     ['our two cards do not match', cards(true, 2), cards(false, 2)],
     ['our dart has landed', darts(true, 4), darts(false, 5)],
+    ['our question is answered', faces(true), faces(false)],
     ['hold on', link('ok'), link('hold_on')],
     ['hold on is over', link('hold_on'), link('ok')],
     ['giving up', link('reconnecting'), link('gave_up')],

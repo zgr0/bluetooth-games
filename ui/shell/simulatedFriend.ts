@@ -2,6 +2,7 @@ import { JoinFlow, type JoinState } from '../../framework/room/joinFlow';
 import { Room, type RoomMatch } from '../../framework/room/room';
 import { TICK_HZ, TickLoop } from '../../framework/tickLoop';
 import { DARTS_ID } from '../../games/darts/darts';
+import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
 import { pongBot } from '../../games/pong/bot';
 import { GAMES } from '../../games/registry';
@@ -15,6 +16,7 @@ import type { Nearby, PeerConnector } from '../../transport/Nearby';
 import { tttBot } from '../demo/localMatch';
 import { createPacer } from '../demo/localPhones';
 import { dartsPlayer } from './dartsPlayer';
+import { facePlayer } from './facePlayer';
 import { memoryPlayer } from './memoryPlayer';
 import { seaPlayer } from './seaPlayer';
 import type { ShellWorld } from './shellTypes';
@@ -32,7 +34,7 @@ const HOST_AFTER = TICK_HZ;
 const PATIENCE = TICK_HZ;
 /** Before a move in a turn-based game. */
 const THINK = Math.round(0.7 * TICK_HZ);
-/** To place its ships. */
+/** To place its ships, or to pick a character. */
 const PLACE = 2 * TICK_HZ;
 
 /** What the friend taps next, and how long it takes to. */
@@ -338,6 +340,7 @@ class SimulatedFriend implements Watcher {
     if (m.game.id === SEABATTLE_ID && m.kind === 'turns') return seaPlayer(m.ctl, seed, PLACE, THINK);
     if ((m.game.id === MEMORY_4X4_ID || m.game.id === MEMORY_6X6_ID) && m.kind === 'turns') return memoryPlayer(m.ctl, seed, THINK);
     if (m.game.id === DARTS_ID && m.kind === 'turns') return dartsPlayer(m.ctl, seed, THINK);
+    if (m.game.id === FINDFACE_ID && m.kind === 'turns') return facePlayer(m.ctl, seed, PLACE, 2 * THINK);
     if (m.kind === 'turns') return tttBot(m.ctl, seed, THINK);
     const bot = pongBot(seed, me);
     // It sees only what its own phone shows, guesses included.

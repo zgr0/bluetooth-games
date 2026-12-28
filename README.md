@@ -20,7 +20,7 @@ Until it is applied, your friend is simulated and runs inside your own app.
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
 | `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
-| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets), Card Match (turn-based, 4×4 or 6×6 cards) and Darts (turn-based, 501 with a double to finish). |
+| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets), Card Match (turn-based, 4×4 or 6×6 cards), Darts (turn-based, 501 with a double to finish) and Find the Face (turn-based, with secret characters). |
 | `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
 | `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
@@ -270,6 +270,38 @@ modified app could always hit, which is accepted as in Card Match.
 How fast the crosshair moves is `SWEEP` in `games/darts/aim.ts`. Nobody has tuned it
 by hand on a phone yet.
 
+### Find the Face
+
+Each player secretly picks one of 24 characters, and tries to find out whom the
+other has picked.
+
+- **Picking:** tap a face, or **Pick for me**. Press and hold a face to read its
+  traits. **Ready** is final. Both may pick the same one.
+- **Asking:** one question each, in turn. A question is chosen from a list ("Hat?",
+  "Hair: red?"), never typed, and the friend's phone answers it by itself.
+- **Flipping:** tap a face to flip it down, and again to flip it up. **Undo** takes
+  back one flip after another. The app never flips one for you, and your friend does
+  not see it.
+- **Guessing:** instead of a question. Right wins the round, wrong loses it.
+
+Before the first question each phone commits to its character. After the round it
+shows it, and the other phone checks every answer against it. So nobody can switch
+or lie without losing the round.
+
+**The same warning as for Sea Battle holds, only more so.** Without a secure
+`RoomConfig.entropy` a modified app has just 24 characters to try.
+
+The characters and what can be asked are data, in `games/findface/cast.json`, with
+texts in both languages. `games/findface/__tests__/cast.test.ts` checks that no two
+characters are the same and that no question has fewer than two of them on either side.
+
+- **Pictures:** there are none yet, so every face is a placeholder: hair colour at
+  the top, clothes colour at the bottom, emoji for the rest. Android 7 cannot draw
+  the beard and the scarf. To add a picture, put the file into `assets/characters/`
+  under its name in `cast.json`. That takes no code; see the README there.
+- **Traits:** changing one changes the rules, and phones with different traits would
+  take honest answers for lies. A test fails until the game's `version` is raised too.
+
 ### The simulated friend
 
 It is called Robot, and it has a whole phone of its own inside your app: its own
@@ -280,7 +312,7 @@ radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
   choice: always best of 3.
 - **Choosing a game:** it agrees to yours after 1.5 s. If you take longer than 4 s
   it chooses first: tic-tac-toe, then Pong, then Sea Battle, then Card Match in
-  both sizes, then Darts, and so on in turn. Nothing starts until you agree too.
+  both sizes, then Darts, then Find the Face, and so on in turn. Nothing starts until you agree too.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
@@ -409,6 +441,8 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `ui/__tests__/memory.determinism.test.ts` | Whole Card Match matches in both sizes over `FakeTransport`, per latency profile and with reordering: both phones deal the same cards and agree throughout, and the log replays to the same state. Also that nobody gets a tap in while a miss is showing. |
 | `games/darts/__tests__/replay.determinism.test.ts` | Recorded darts rounds with pinned final hashes, one with busts and inputs the rules must ignore, and 100 random ones (2,000 in `:full`). |
 | `ui/__tests__/darts.determinism.test.ts` | Whole darts matches over `FakeTransport`, per latency profile and with reordering: both phones show the same flight and the same score for every dart, and the log replays to the same state. Also that the thrower's own dart is there at once, whatever the link is like. |
+| `games/findface/__tests__/replay.determinism.test.ts` | Recorded Find the Face rounds with pinned final hashes, one full of inputs the rules must ignore, and 100 random ones |
+| `ui/__tests__/findFace.determinism.test.ts` | Whole Find the Face matches over `FakeTransport`, per latency profile and with reordering: both phones agree, and the log replays to the same state. Six ways to cheat, from either side |
 | `framework/__tests__/deadline.determinism.test.ts` | A turn-based game in which something happens at a tick of its own, without a move. Both phones get there by themselves and agree at the next move. |
 | `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
 | `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |

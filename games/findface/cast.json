@@ -1,0 +1,91 @@
+{
+  "attributes": [
+    {
+      "id": "hair", "place": "top", "label": { "en": "Hair", "tr": "Saç" },
+      "values": [
+        { "id": "black", "label": { "en": "black", "tr": "siyah" }, "tag": "#27272a" },
+        { "id": "red", "label": { "en": "red", "tr": "kızıl" }, "tag": "#ea580c" },
+        { "id": "blond", "label": { "en": "blond", "tr": "sarı" }, "tag": "#facc15" },
+        { "id": "grey", "label": { "en": "grey", "tr": "gri" }, "tag": "#a1a1aa" },
+        { "id": "blue", "label": { "en": "blue", "tr": "mavi" }, "tag": "#0ea5e9" }
+      ]
+    },
+    {
+      "id": "style", "place": "middle", "label": { "en": "Hairstyle", "tr": "Saç modeli" },
+      "values": [
+        { "id": "short", "label": { "en": "short", "tr": "kısa" }, "tag": "✂️" },
+        { "id": "curly", "label": { "en": "curly", "tr": "kıvırcık" }, "tag": "🌀" },
+        { "id": "braided", "label": { "en": "braided", "tr": "örgülü" }, "tag": "🥨" }
+      ]
+    },
+    {
+      "id": "top", "place": "bottom", "label": { "en": "Clothes", "tr": "Kıyafet" },
+      "values": [
+        { "id": "green", "label": { "en": "green", "tr": "yeşil" }, "tag": "#16a34a" },
+        { "id": "pink", "label": { "en": "pink", "tr": "pembe" }, "tag": "#f472b6" },
+        { "id": "purple", "label": { "en": "purple", "tr": "mor" }, "tag": "#7c3aed" }
+      ]
+    },
+    {
+      "id": "hat", "place": "middle", "label": { "en": "Hat", "tr": "Şapka" },
+      "values": [
+        { "id": "yes", "label": { "en": "yes", "tr": "var" }, "tag": "🎩" },
+        { "id": "no", "label": { "en": "no", "tr": "yok" }, "tag": "" }
+      ]
+    },
+    {
+      "id": "glasses", "place": "middle", "label": { "en": "Glasses", "tr": "Gözlük" },
+      "values": [
+        { "id": "yes", "label": { "en": "yes", "tr": "var" }, "tag": "👓" },
+        { "id": "no", "label": { "en": "no", "tr": "yok" }, "tag": "" }
+      ]
+    },
+    {
+      "id": "beard", "place": "middle", "label": { "en": "Beard", "tr": "Sakal" },
+      "values": [
+        { "id": "yes", "label": { "en": "yes", "tr": "var" }, "tag": "🧔" },
+        { "id": "no", "label": { "en": "no", "tr": "yok" }, "tag": "" }
+      ]
+    },
+    {
+      "id": "earrings", "place": "middle", "label": { "en": "Earrings", "tr": "Küpe" },
+      "values": [
+        { "id": "yes", "label": { "en": "yes", "tr": "var" }, "tag": "💎" },
+        { "id": "no", "label": { "en": "no", "tr": "yok" }, "tag": "" }
+      ]
+    },
+    {
+      "id": "scarf", "place": "middle", "label": { "en": "Scarf", "tr": "Atkı" },
+      "values": [
+        { "id": "yes", "label": { "en": "yes", "tr": "var" }, "tag": "🧣" },
+        { "id": "no", "label": { "en": "no", "tr": "yok" }, "tag": "" }
+      ]
+    }
+  ],
+  "characters": [
+    { "name": "Ada", "art": "ada.webp", "traits": { "hair": "grey", "style": "curly", "top": "pink", "hat": "yes", "glasses": "no", "beard": "no", "earrings": "yes", "scarf": "yes" } },
+    { "name": "Bora", "art": "bora.webp", "traits": { "hair": "black", "style": "short", "top": "purple", "hat": "no", "glasses": "no", "beard": "yes", "earrings": "yes", "scarf": "yes" } },
+    { "name": "Cleo", "art": "cleo.webp", "traits": { "hair": "red", "style": "braided", "top": "green", "hat": "no", "glasses": "no", "beard": "no", "earrings": "yes", "scarf": "no" } },
+    { "name": "Dario", "art": "dario.webp", "traits": { "hair": "red", "style": "curly", "top": "purple", "hat": "yes", "glasses": "no", "beard": "yes", "earrings": "yes", "scarf": "no" } },
+    { "name": "Ezgi", "art": "ezgi.webp", "traits": { "hair": "red", "style": "curly", "top": "purple", "hat": "no", "glasses": "yes", "beard": "no", "earrings": "no", "scarf": "yes" } },
+    { "name": "Felix", "art": "felix.webp", "traits": { "hair": "black", "style": "curly", "top": "green", "hat": "no", "glasses": "no", "beard": "yes", "earrings": "no", "scarf": "no" } },
+    { "name": "Gaia", "art": "gaia.webp", "traits": { "hair": "red", "style": "short", "top": "pink", "hat": "yes", "glasses": "no", "beard": "no", "earrings": "no", "scarf": "no" } },
+    { "name": "Hugo", "art": "hugo.webp", "traits": { "hair": "blond", "style": "braided", "top": "pink", "hat": "no", "glasses": "yes", "beard": "yes", "earrings": "no", "scarf": "no" } },
+    { "name": "Ilgaz", "art": "ilgaz.webp", "traits": { "hair": "blue", "style": "curly", "top": "pink", "hat": "no", "glasses": "no", "beard": "no", "earrings": "no", "scarf": "no" } },
+    { "name": "Juno", "art": "juno.webp", "traits": { "hair": "grey", "style": "short", "top": "purple", "hat": "no", "glasses": "no", "beard": "no", "earrings": "no", "scarf": "yes" } },
+    { "name": "Kaan", "art": "kaan.webp", "traits": { "hair": "blue", "style": "short", "top": "purple", "hat": "yes", "glasses": "yes", "beard": "yes", "earrings": "no", "scarf": "no" } },
+    { "name": "Lale", "art": "lale.webp", "traits": { "hair": "blue", "style": "braided", "top": "green", "hat": "no", "glasses": "yes", "beard": "no", "earrings": "no", "scarf": "yes" } },
+    { "name": "Milo", "art": "milo.webp", "traits": { "hair": "blond", "style": "braided", "top": "purple", "hat": "yes", "glasses": "no", "beard": "no", "earrings": "no", "scarf": "yes" } },
+    { "name": "Nehir", "art": "nehir.webp", "traits": { "hair": "blue", "style": "short", "top": "green", "hat": "yes", "glasses": "no", "beard": "no", "earrings": "yes", "scarf": "no" } },
+    { "name": "Otto", "art": "otto.webp", "traits": { "hair": "red", "style": "braided", "top": "pink", "hat": "no", "glasses": "no", "beard": "yes", "earrings": "no", "scarf": "yes" } },
+    { "name": "Pera", "art": "pera.webp", "traits": { "hair": "grey", "style": "short", "top": "green", "hat": "no", "glasses": "yes", "beard": "no", "earrings": "no", "scarf": "no" } },
+    { "name": "Rüya", "art": "ruya.webp", "traits": { "hair": "grey", "style": "braided", "top": "pink", "hat": "yes", "glasses": "yes", "beard": "no", "earrings": "no", "scarf": "no" } },
+    { "name": "Selim", "art": "selim.webp", "traits": { "hair": "black", "style": "braided", "top": "green", "hat": "yes", "glasses": "yes", "beard": "yes", "earrings": "yes", "scarf": "no" } },
+    { "name": "Tuna", "art": "tuna.webp", "traits": { "hair": "grey", "style": "short", "top": "pink", "hat": "no", "glasses": "no", "beard": "yes", "earrings": "yes", "scarf": "no" } },
+    { "name": "Umay", "art": "umay.webp", "traits": { "hair": "blond", "style": "curly", "top": "green", "hat": "no", "glasses": "no", "beard": "no", "earrings": "yes", "scarf": "yes" } },
+    { "name": "Vera", "art": "vera.webp", "traits": { "hair": "blond", "style": "short", "top": "purple", "hat": "no", "glasses": "yes", "beard": "no", "earrings": "yes", "scarf": "no" } },
+    { "name": "Wanda", "art": "wanda.webp", "traits": { "hair": "black", "style": "curly", "top": "pink", "hat": "no", "glasses": "yes", "beard": "no", "earrings": "yes", "scarf": "no" } },
+    { "name": "Yuki", "art": "yuki.webp", "traits": { "hair": "black", "style": "braided", "top": "purple", "hat": "no", "glasses": "no", "beard": "no", "earrings": "no", "scarf": "no" } },
+    { "name": "Zeno", "art": "zeno.webp", "traits": { "hair": "blond", "style": "curly", "top": "green", "hat": "yes", "glasses": "yes", "beard": "no", "earrings": "no", "scarf": "no" } }
+  ]
+}
