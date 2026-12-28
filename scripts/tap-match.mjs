@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * npm run tap — play one round on every attached device, at the same time.
+ * npm run tap — play one round of the demo on every attached device, at the same time.
  *
  *   npm run tap                    Pong, on all devices in `adb devices`
  *   npm run tap -- --game ttt      tic-tac-toe instead
@@ -11,7 +11,10 @@
  *
  * Needs Metro running (`npm start`). Positions are read from the screen
  * (accessibility labels), so it works on any screen size. Every touch is printed
- * as the adb command it ran, ready to copy.
+ * as an adb command, ready to copy.
+ *
+ * The phone takes a touch only while the app is in front. If it is not, the
+ * script stops: blind touches would land in whatever has taken the app's place.
  */
 
 import { execFile } from 'node:child_process';
@@ -22,6 +25,10 @@ import { promisify } from 'node:util';
 const APP = 'com.btgames.app';
 const APK = 'android/app/build/outputs/apk/debug/app-debug.apk';
 const URL = 'exp+bluetooth-games://expo-development-client/?url=http%3A%2F%2Flocalhost%3A8081&disableOnboarding=1';
+/** `appTitle` in ui/i18n/strings.ts, in both languages. A long press on it opens the demo. */
+export const HOME_TITLES = ['Bluetooth Games', 'Bluetooth Oyunları'];
+/** React Native calls it a long press after 500 ms. */
+const LONG_PRESS_MS = 1000;
 /** The bot thinks for 0.7 s, plus the link and adb's own delay. */
 const TURN_MS = 1200;
 /** One slide of the finger across the Pong field. */
@@ -44,14 +51,43 @@ const arg = (name) => {
   return i < 0 ? undefined : process.argv[i + 1];
 };
 
-async function serials() {
-  const { stdout } = await run(ADB, ['devices']);
-  return stdout
+export function serialsIn(devices) {
+  return devices
     .split(/\r?\n/)
     .slice(1)
     .map((l) => l.trim().split(/\s+/))
     .filter(([s, state]) => s && state === 'device')
     .map(([s]) => s);
+}
+
+/** Labelled elements in a uiautomator dump: label → [left, top, right, bottom]. */
+export function labelsIn(xml) {
+  const found = new Map();
+  for (const node of xml.match(/<node [^>]*>/g) ?? []) {
+    const label = /content-desc="([^"]+)"/.exec(node)?.[1] ?? /text="([^"]+)"/.exec(node)?.[1];
+    const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+    if (label && b) found.set(label, b.slice(1).map(Number));
+  }
+  return found;
+}
+
+const REFUSED = 'NOT_IN_FRONT';
+
+/**
+ * A shell command that runs `input` only if the app is in front, and says so if
+ * it is not. One command, so there is hardly any time between the look and the
+ * touch. Android 9 and older only know the second name.
+ */
+export function guarded(input) {
+  const look = (name) => `dumpsys activity activities | grep ${name}`;
+  return `f=$(${look('topResumedActivity')} || ${look('mResumedActivity')}); case "$f" in *" ${APP}/"*) ${input};; *) echo "${REFUSED} $f";; esac`;
+}
+
+/** What a guarded command says if it did not touch the screen, in words. Null if it did. */
+export function refusalIn(output) {
+  if (!output.includes(REFUSED)) return null;
+  const front = / u\d+ ([^\s}]+)/.exec(output)?.[1] ?? 'something else';
+  return `stopped: the app is not in front, ${front} is. This touch was not sent`;
 }
 
 const game = arg('--game') ?? 'pong';
@@ -66,22 +102,16 @@ async function play(serial) {
   const metricLines = async () =>
     (await adb('logcat', '-d', '-s', 'BTGAME:V')).split(/\r?\n/).filter((l) => l.includes('BTGAME_METRIC'));
 
-  /**
-   * Labelled elements on screen: label → [left, top, right, bottom].
-   * uiautomator refuses to read a screen that keeps changing, so collapse the
-   * HUD first.
-   */
-  const readScreen = async () => {
-    const xml = await adb('exec-out', 'uiautomator', 'dump', '/dev/tty').catch(() => '');
-    const found = new Map();
-    for (const node of xml.match(/<node [^>]*>/g) ?? []) {
-      const label = /content-desc="([^"]+)"/.exec(node)?.[1] ?? /text="([^"]+)"/.exec(node)?.[1];
-      const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
-      if (label && b) found.set(label, b.slice(1).map(Number));
-    }
-    return found;
+  /** uiautomator refuses to read a screen that keeps changing, so collapse the HUD first. */
+  const readScreen = async () => labelsIn(await adb('exec-out', 'uiautomator', 'dump', '/dev/tty').catch(() => ''));
+  /** The only way to touch the screen. */
+  const touch = async (input, what) => {
+    const refusal = refusalIn(await adb('shell', guarded(`input ${input}`)));
+    if (refusal) throw new Error(refusal);
+    say(`adb -s ${serial} shell input ${input}   # ${what}`);
   };
-  const toggleHud = () => adb('shell', 'input', 'tap', ...hud);
+  const tap = ([x, y], what) => touch(`tap ${x} ${y}`, what);
+  const toggleHud = () => tap(hud, 'HUD');
   const collapseHud = async () => {
     // Up to three taps: the HUD may already be collapsed, or the screen still settling.
     for (let i = 0; i < 3; i++) {
@@ -95,10 +125,6 @@ async function play(serial) {
   const find = (all, start) => [...all].find(([label]) => label.startsWith(start))?.[1];
   const centre = ([l, t, r, b]) => [(l + r) >> 1, (t + b) >> 1];
   const outcomeOn = (screen) => ['You won!', 'You lost', 'Draw!'].find((t) => screen.has(t));
-  const tap = async ([x, y], what) => {
-    say(`adb -s ${serial} shell input tap ${x} ${y}   # ${what}`);
-    await adb('shell', 'input', 'tap', String(x), String(y));
-  };
 
   if (process.argv.includes('--install')) {
     say('installing');
@@ -109,13 +135,24 @@ async function play(serial) {
   await adb('logcat', '-c');
   await adb('shell', `am start -a android.intent.action.VIEW -d '${URL}' ${APP}`);
 
+  say('waiting for the home screen');
+  let title;
+  for (const end = Date.now() + LOAD_TIMEOUT_MS; !title; ) {
+    if (Date.now() > end) throw new Error('no home screen. Is Metro running (`npm start`), and the APK current (--install)?');
+    await sleep(500);
+    const screen = await readScreen();
+    title = HOME_TITLES.map((t) => screen.get(t)).find(Boolean);
+  }
+  const [x, y] = centre(title);
+  await touch(`swipe ${x} ${y} ${x} ${y} ${LONG_PRESS_MS}`, 'long press on the title');
+
   say('waiting for the match to start');
   for (const end = Date.now() + LOAD_TIMEOUT_MS; (await metricLines()).length < 3; await sleep(500)) {
-    if (Date.now() > end) throw new Error('no BTGAME_METRIC line. Is Metro running (`npm start`), and the APK current (--install)?');
+    if (Date.now() > end) throw new Error('no BTGAME_METRIC line. Did the long press open the demo?');
   }
   const [width, height] = (await adb('shell', 'wm', 'size')).match(/(\d+)x(\d+)/g).at(-1).split('x').map(Number);
   const density = lastInt(await adb('shell', 'wm', 'density'));
-  const hud = [width >> 1, height - Math.round((HUD_DP * density) / 160)].map(String);
+  const hud = [width >> 1, height - Math.round((HUD_DP * density) / 160)];
 
   const playTicTacToe = async () => {
     const tab = find(await collapseHud(), 'Tic-tac-toe');
@@ -153,14 +190,13 @@ async function play(serial) {
     if (!field) throw new Error('no Pong field on screen');
     const [left, top, right, bottom] = field;
     const edge = Math.round((right - left) / 10);
-    const y = String(bottom - Math.round((bottom - top) / 8));
-    let [from, to] = [String(left + edge), String(right - edge)];
+    const y = bottom - Math.round((bottom - top) / 8);
+    let [from, to] = [left + edge, right - edge];
     // The script cannot see the ball: it slides the paddle to and fro and
     // usually loses. That still plays real points and ends the round.
     for (const end = Date.now() + PONG_TIMEOUT_MS; Date.now() < end; ) {
       for (let i = 0; i < 6; i++) {
-        say(`adb -s ${serial} shell input swipe ${from} ${y} ${to} ${y} ${SLIDE_MS}`);
-        await adb('shell', 'input', 'swipe', from, y, to, y, String(SLIDE_MS));
+        await touch(`swipe ${from} ${y} ${to} ${y} ${SLIDE_MS}`, 'paddle');
         [from, to] = [to, from];
       }
       const outcome = outcomeOn(await readScreen());
@@ -179,22 +215,26 @@ async function play(serial) {
   if (!outcome || lines.length === 0) throw new Error('expected a finished round and at least one metric line');
 }
 
-if (game !== 'pong' && game !== 'ttt') {
-  console.error(`tap: unknown --game "${game}". Use pong or ttt.`);
-  process.exit(1);
+async function main() {
+  if (game !== 'pong' && game !== 'ttt') {
+    console.error(`tap: unknown --game "${game}". Use pong or ttt.`);
+    process.exit(1);
+  }
+  if (thread !== 'worker' && thread !== 'js') {
+    console.error(`tap: unknown --thread "${thread}". Use worker or js.`);
+    process.exit(1);
+  }
+  const only = arg('--serial');
+  const targets = only ? [only] : serialsIn((await run(ADB, ['devices'])).stdout);
+  if (targets.length === 0) {
+    console.error('tap: no devices in `adb devices` state "device".');
+    process.exit(1);
+  }
+  const results = await Promise.allSettled(targets.map(play));
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') console.error(`[${targets[i]}] FAILED: ${r.reason.message}`);
+  });
+  process.exit(results.some((r) => r.status === 'rejected') ? 1 : 0);
 }
-if (thread !== 'worker' && thread !== 'js') {
-  console.error(`tap: unknown --thread "${thread}". Use worker or js.`);
-  process.exit(1);
-}
-const only = arg('--serial');
-const targets = only ? [only] : await serials();
-if (targets.length === 0) {
-  console.error('tap: no devices in `adb devices` state "device".');
-  process.exit(1);
-}
-const results = await Promise.allSettled(targets.map(play));
-results.forEach((r, i) => {
-  if (r.status === 'rejected') console.error(`[${targets[i]}] FAILED: ${r.reason.message}`);
-});
-process.exit(results.some((r) => r.status === 'rejected') ? 1 : 0);
+
+if (process.argv[1]?.replace(/\\/g, '/').endsWith('scripts/tap-match.mjs')) await main();
