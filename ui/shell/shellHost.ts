@@ -522,12 +522,15 @@ export class ShellHost {
   private measure(t: number): void {
     const s = this.mode === 'room' ? this.room!.session() : null;
     const up = s?.state() === 'established' ? s : null;
-    if (up !== this.session) {
-      this.session = up;
-      this.metricsFrom = t;
-      this.metrics = up && new MetricsReporter(up, { stats: () => this.matchStats() }, (line) => this.ports.onLog(line));
-    }
+    if (up !== this.session) this.measureNow(up, t);
     this.metrics?.update(t - this.metricsFrom);
+  }
+
+  /** Not inside measure(): a method with closures in it allocates on every call, whether or not it gets to them. */
+  private measureNow(session: ProtocolSession | null, t: number): void {
+    this.session = session;
+    this.metricsFrom = t;
+    this.metrics = session && new MetricsReporter(session, { stats: () => this.matchStats() }, (line) => this.ports.onLog(line));
   }
 
   /** Turn-based games never roll back, and count no ticks of their own. */

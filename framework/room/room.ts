@@ -689,6 +689,8 @@ export class Room {
     if (this.current !== this.shownMatch) {
       // A new match can look like the old one, score included.
       if (this.v === this.shown) this.v = { ...this.v };
+    } else if (this.v === this.shown) {
+      return; // most ticks. Asked before same(), which allocates.
     } else if (same(this.v, this.shown)) {
       this.v = this.shown; // changed and changed back since the last time
       return;
