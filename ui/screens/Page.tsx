@@ -28,8 +28,23 @@ export function isRoomy({ height, fontScale }: { height: number; fontScale: numb
  * scrolls when it does not fit, actions at the bottom near the thumb, and the
  * reason if something went wrong: at the top, or in place of the actions if there
  * are none.
+ *
+ * `pinned`: the actions stay in sight and only the rest scrolls. For a page whose
+ * length depends on others. Not for all: with large text on a small screen the
+ * actions could leave too little room for what they are about.
  */
-export function Page({ color = SURFACE, children, actions }: { color?: string; children?: ReactNode; actions: ReactNode | null }) {
+export function Page({
+  color = SURFACE,
+  children,
+  actions,
+  pinned = false,
+}: {
+  color?: string;
+  children?: ReactNode;
+  actions: ReactNode | null;
+  pinned?: boolean;
+}) {
+  const bottom = <View style={[styles.actions, pinned && styles.pinned]}>{actions ?? <ProblemCard />}</View>;
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.page, { backgroundColor: color }]}>
       <StatusBarStyle style={color === SURFACE ? 'dark' : 'light'} />
@@ -38,8 +53,9 @@ export function Page({ color = SURFACE, children, actions }: { color?: string; c
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           {actions === null ? null : <ProblemCard />}
           {children}
-          <View style={styles.actions}>{actions ?? <ProblemCard />}</View>
+          {pinned ? null : bottom}
         </ScrollView>
+        {pinned ? bottom : null}
       </View>
     </KeyboardAvoidingView>
   );
@@ -50,4 +66,7 @@ const styles = StyleSheet.create({
   bars: { flex: 1, paddingTop: TOP_BAR, paddingBottom: BOTTOM_BAR },
   content: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 20, paddingBottom: 8, gap: 20 },
   actions: { marginTop: 'auto', paddingTop: 8, gap: 12 },
+  // At the edges as in `content`, so that they sit in the same place. The space above
+  // keeps a row that is cut off there from looking like a part of the first button.
+  pinned: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 8 },
 });

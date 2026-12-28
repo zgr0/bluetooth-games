@@ -29,6 +29,8 @@ export function JoinScreen() {
   return (
     <Page
       color={THEIRS}
+      // However many games there are, the QR code is the way past them.
+      pinned
       actions={
         <>
           <Action label={s.scanQr} look="white" color={THEIRS} onPress={scanQr} />
