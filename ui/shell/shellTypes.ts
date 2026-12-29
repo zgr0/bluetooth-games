@@ -42,6 +42,8 @@ export type ShellView = {
     readonly board: unknown;
     /** Realtime games: this round's points, by PlayerIndex. */
     readonly points: readonly [number, number];
+    /** Games with a clock for each player: whole seconds left, by PlayerIndex. Otherwise null. */
+    readonly clock: readonly [number, number] | null;
     /** During a round of a game with secrets, and until the next one. Otherwise null. */
     readonly secret: {
       readonly stage: SecretStage;

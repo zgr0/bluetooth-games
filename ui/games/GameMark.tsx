@@ -1,5 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
+import { CHESS_10_ID, CHESS_ID } from '../../games/chess/chess';
 import { DARTS_ID } from '../../games/darts/darts';
 import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
@@ -16,6 +17,7 @@ export function GameMark({ id }: { id: number }) {
     <View style={styles.board} importantForAccessibility="no-hide-descendants">
       {id === TICTACTOE_ID ? <TicTacToe /> : id === PONG_ID ? <Pong /> : id === SEABATTLE_ID ? <SeaBattle /> : null}
       {id === MEMORY_4X4_ID ? <Cards side={2} /> : id === MEMORY_6X6_ID ? <Cards side={3} /> : id === DARTS_ID ? <Darts /> : id === FINDFACE_ID ? <Faces /> : null}
+      {id === CHESS_ID ? <Chess /> : id === CHESS_10_ID ? <Chess timed /> : null}
     </View>
   );
 }
@@ -95,7 +97,32 @@ function Faces() {
   ));
 }
 
+/** A pawn on a chessboard, and a clock where there is one. */
+function Chess({ timed = false }: { timed?: boolean }) {
+  return (
+    <>
+      {Array.from({ length: 8 }, (_, i) => (
+        <View key={i} style={[styles.chessSquare, { left: (i % 2) * 28 + (i % 4 < 2 ? 0 : 14), top: (i >> 1) * 14 }]} />
+      ))}
+      <View style={[styles.pawnHead, { left: timed ? 11 : 20 }]} />
+      <View style={[styles.pawnBody, { left: timed ? 10 : 19 }]} />
+      <View style={[styles.pawnFoot, { left: timed ? 5 : 14 }]} />
+      {timed ? (
+        <View style={styles.dial}>
+          <View style={styles.hand} />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
+  chessSquare: { position: 'absolute', width: 14, height: 14, backgroundColor: LINE },
+  pawnHead: { position: 'absolute', top: 11, width: 14, height: 14, borderRadius: 7, backgroundColor: MINE },
+  pawnBody: { position: 'absolute', top: 22, width: 16, height: 18, borderTopLeftRadius: 4, borderTopRightRadius: 4, backgroundColor: MINE },
+  pawnFoot: { position: 'absolute', top: 37, width: 26, height: 8, borderRadius: 3, backgroundColor: MINE },
+  dial: { position: 'absolute', left: 30, top: 8, width: 20, height: 20, borderRadius: 10, borderWidth: 3, borderColor: THEIRS, backgroundColor: '#fff' },
+  hand: { position: 'absolute', left: 6, top: 2, width: 2, height: 6, backgroundColor: THEIRS },
   board: { width: SIZE, height: SIZE, borderRadius: 12, borderWidth: 1, borderColor: LINE, backgroundColor: '#f6f7f9', overflow: 'hidden' },
   line: { position: 'absolute', backgroundColor: LINE },
   stroke: { position: 'absolute', width: 12, height: 3, borderRadius: 1.5, backgroundColor: MINE },

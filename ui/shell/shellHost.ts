@@ -3,6 +3,7 @@ import { JoinFlow, type JoinState } from '../../framework/room/joinFlow';
 import { Room, same, type RoomMatch } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
 import { TickLoop } from '../../framework/tickLoop';
+import { CHESS_SECONDS } from '../../games/chess/chess';
 import { PONG_ID } from '../../games/pong/pong';
 import { GAMES } from '../../games/registry';
 import { decodeAdvert, encodeAdvert, hashName, newJoinCode, type JoinTicket } from '../../protocol/joinTicket';
@@ -11,6 +12,7 @@ import type { PeerConnector, RawAd } from '../../transport/Nearby';
 import type { Unsubscribe } from '../../transport/Transport';
 import { NO_FINGER, NO_FRAME } from '../pong/field';
 import { confirmedPoints, FrameSource, type PongPlayer } from '../pong/frameSource';
+import { ChessClock } from './chessClock';
 import type { ShellCommand, ShellPorts, ShellView, ShellWorld } from './shellTypes';
 
 /** A host that has not been heard for this long leaves the list. */
@@ -76,6 +78,8 @@ export class ShellHost {
   private match: RoomMatch | null = null;
   private frames: FrameSource | null = null;
   private points = NO_POINTS;
+  /** In a match of chess with a clock. */
+  private chessClock: ChessClock | null = null;
   /** The controller's snapshot that `game` was made from. */
   private snap: unknown = null;
   private game: ShellView['game'] = null;
@@ -471,6 +475,7 @@ export class ShellHost {
       this.points = NO_POINTS;
       const pong = this.pong();
       this.frames = pong === null ? null : new FrameSource(pong);
+      this.chessClock = m?.kind === 'turns' && (CHESS_SECONDS[m.game.id] ?? 0) > 0 ? new ChessClock(m.ctl) : null;
     }
     if (m === null) {
       this.game = null;
@@ -478,15 +483,18 @@ export class ShellHost {
     }
     const pong = this.pong();
     const points = pong === null || !ticked ? this.points : confirmedPoints(pong, this.points);
+    // First, because it may end the round.
+    if (ticked) this.chessClock?.tick();
+    const clock = this.chessClock?.seconds ?? null;
     const snap = m.ctl.snapshot();
     // The controller keeps its snapshot until something in it changes, so most ticks end here.
-    if (snap === this.snap && points === this.points) return;
+    if (snap === this.snap && points === this.points && clock === (this.game?.clock ?? null)) return;
     this.snap = snap;
     this.points = points;
     const turns = m.kind === 'turns' ? m.ctl.snapshot() : null;
     const s = turns?.secret ?? null;
     const secret = s && { stage: s.stage, ready: s.mine !== null, friendReady: s.peerCommitted, theirs: s.theirs };
-    this.game = { gameId: m.game.id, phase: snap.phase, board: turns?.view ?? null, points, secret };
+    this.game = { gameId: m.game.id, phase: snap.phase, board: turns?.view ?? null, points, clock, secret };
   }
 
   /** The match on screen if it is Pong, the one game drawn from frames. */

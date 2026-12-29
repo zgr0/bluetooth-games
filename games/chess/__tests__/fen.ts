@@ -1,5 +1,6 @@
 import { BLACK, colorOf, EMPTY, fromOf, kindOf, moveOf, other, pieceOf, promotionOf, toOf, WHITE, type Position } from '../board';
 import { usableEp } from '../moves';
+import { squareName } from '../notation';
 
 /** Positions and moves as text, for tests only. The app never reads or writes FEN. */
 
@@ -11,10 +12,6 @@ export function sq(name: string): number {
   const s = name.charCodeAt(0) - 97 + 8 * (name.charCodeAt(1) - 49);
   if (!/^[a-h][1-8]$/.test(name)) throw new Error(`no such square: ${name}`);
   return s;
-}
-
-export function squareName(s: number): string {
-  return String.fromCharCode(97 + (s & 7), 49 + (s >> 3));
 }
 
 /** 'e2e4', 'a7a8q' */

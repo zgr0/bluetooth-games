@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { linkStage } from '../../framework/room/linkStage';
 import { REDIAL_MS, Room } from '../../framework/room/room';
 import { cutNickname } from '../../framework/room/roomMessages';
+import { chessBot } from '../../games/chess/bot';
+import { CHESS_10_ID, CHESS_ID, type ChessView } from '../../games/chess/chess';
 import { landingPoint, scoreAt } from '../../games/darts/board';
 import { dartsBot } from '../../games/darts/bot';
 import { DARTS_ID, type DartsView } from '../../games/darts/darts';
@@ -101,6 +103,16 @@ const thrower = (s: Screens) => {
   return () => {
     const view = s.view().game?.board as DartsView | null | undefined;
     if (view != null && playing(s.view()) && view.isMyTurn) s.send({ type: 'move', intent: bot(view) });
+  };
+};
+
+/** A player of chess, who answers at once whenever it can. */
+const chessPlayer = (s: Screens) => {
+  const bot = chessBot(3);
+  return () => {
+    const view = s.view().game?.board as ChessView | null | undefined;
+    const intent = view != null && playing(s.view()) ? bot(view) : null;
+    if (intent !== null) s.send({ type: 'move', intent });
   };
 };
 
@@ -451,7 +463,7 @@ describe('choosing with the simulated friend', () => {
 
   it.each(MEET)('as the %s: it chooses a game if we take long, another one each time, and nothing starts before we agree', (_, meet) => {
     const s = meet();
-    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID, TICTACTOE_ID]) {
+    for (const id of [TICTACTOE_ID, PONG_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID, CHESS_ID, CHESS_10_ID, TICTACTOE_ID]) {
       expect(s.view().room!.pick).toEqual({ mine: null, theirs: null, bestOf: 3 });
       s.until('its choice', (v) => v.room!.pick.theirs !== null, 6000);
       expect(s.view().room!.pick.theirs).toBe(id);
@@ -609,6 +621,45 @@ describe('playing', () => {
     expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
   });
 
+  it.each([
+    ['host', hosting, CHESS_ID],
+    ['guest', joined, CHESS_ID],
+    ['host, on the clock', hosting, CHESS_10_ID],
+    ['guest, on the clock', joined, CHESS_10_ID],
+  ] as const)('chess plays to series_over as the %s', (_, meet, id) => {
+    const s = meet();
+    start(s, id, 1);
+    s.until('series_over', stage('series_over'), 3_600_000, chessPlayer(s));
+    const games = s.views.flatMap((v) => (v.game?.gameId === id && v.game.board !== null ? [v.game] : []));
+    const last = games.at(-1)!.board as ChessView;
+    expect(last.end).not.toBeNull();
+    expect(last.sans.length).toBeGreaterThan(10);
+    for (const { clock } of games) expect(clock === null).toBe(id === CHESS_ID);
+    // The friend takes its time, and we take none.
+    if (id === CHESS_10_ID) expect(games.at(-1)!.clock![1 - s.view().room!.me]).toBeLessThan(600);
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
+  it.each([
+    ['host', hosting],
+    ['guest', joined],
+  ] as const)('as the %s: our clock runs down a second at a time while we think, and at 0:00 the round is lost', (_, meet) => {
+    const s = meet();
+    start(s, CHESS_10_ID, 1);
+    const me = s.view().room!.me;
+    // Draw offers could end it early. The friend makes none.
+    s.until('our turn', (v) => (v.game!.board as ChessView).isMyTurn, 10_000);
+    const friends = s.view().game!.clock![1 - me];
+    const from = s.views.length;
+    s.until('the end', (v) => v.game?.phase.kind === 'round_over', 610_000);
+    const mine = s.views.slice(from).map((v) => v.game!.clock![me]!);
+    for (let i = 1; i < mine.length; i++) expect(mine[i - 1]! - mine[i]!).toBeLessThanOrEqual(1);
+    expect(mine.at(-1)).toBe(0);
+    expect(s.view().game).toMatchObject({ phase: { result: { kind: 'win', player: 1 - me } }, board: { end: { reason: 'time', outcome: 'lost' } } });
+    expect(s.view().game!.clock![1 - me]).toBe(friends);
+    expect(s.lines.filter((l) => l.startsWith('BTGAME_ERROR'))).toEqual([]);
+  });
+
   it('our dart is on our screen within one tick of the tap, as the guest too', () => {
     for (const meet of [hosting, joined]) {
       const s = meet({ profile: 'bad' });
@@ -740,6 +791,7 @@ describe('losing each other', () => {
     ['sea battle, while placing the ships', SEABATTLE_ID],
     ['card match', MEMORY_4X4_ID],
     ['darts', DARTS_ID],
+    ['chess', CHESS_10_ID],
   ])('debug_link cut for 6 s shows reconnecting, then the match goes on: %s', (_, id) => {
     const s = hosting();
     start(s, id);

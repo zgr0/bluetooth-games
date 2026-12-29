@@ -20,7 +20,7 @@ Until it is applied, your friend is simulated and runs inside your own app.
 | `transport/` | Transport interface plus `FakeTransport`: an in-memory link with adjustable latency, jitter, loss, reordering and fragmentation. `Nearby`, the interface to everything about finding a phone, plus `FakeNearby`. |
 | `protocol/` | Done. Binary framing, handshake with a version check, reliable channel, RTT and clock sync, a 60 Hz send loop that coalesces writes, and the join code with its advert and QR formats. |
 | `framework/` | Done. `GameModule` (turn-based) and `RealtimeGameModule` interfaces, Q16.16 fixed point, 60 Hz tick loop, host-authoritative turn loop, realtime loop with rollback or input delay, FNV-1a state hashing, replay harness, metrics line. `room/`: finding the host, lobby, best-of-N series, reconnecting. |
-| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets), Card Match (turn-based, 4×4 or 6×6 cards), Darts (turn-based, 501 with a double to finish) and Find the Face (turn-based, with secret characters). |
+| `games/` | Tic-tac-toe (turn-based), Pong (realtime, first to 7), Sea Battle (turn-based, with hidden fleets), Card Match (turn-based, 4×4 or 6×6 cards), Darts (turn-based, 501 with a double to finish), Find the Face (turn-based, with secret characters) and Chess (turn-based, with or without a clock). |
 | `ui/` | The app from the home screen to the rematch, in English and Turkish (see [The app](#the-app)), and a demo screen for debugging. |
 | `native/` (Kotlin RFCOMM module) | **Proposed, not applied.** |
 
@@ -302,6 +302,32 @@ characters are the same and that no question has fewer than two of them on eithe
 - **Traits:** changing one changes the rules, and phones with different traits would
   take honest answers for lies. A test fails until the game's `version` is raised too.
 
+### Chess
+
+With no clock, or with 10 minutes for each player. The two are two games in the
+list, so choosing the same game also means choosing the same clock. Who plays White
+is drawn anew in every round.
+
+- **Moving:** tap a piece, then one of the marked squares. To castle, move the king
+  two squares. A pawn that reaches the last rank asks what it should become.
+- **Draw:** **Offer a draw** at any time, once between two moves. The friend accepts
+  or declines, and to move is to decline. The app itself calls a draw for stalemate,
+  too few pieces, the third time in the same position, and 50 moves without a capture
+  or a pawn move. A draw does not count, as in every game.
+- **Resign:** at any time. It asks once more.
+- **Clock:** whoever runs out of time loses the round, or gets a draw if the friend
+  has only a king left.
+- **Share:** hands the moves to another app as PGN, which other chess programs read.
+
+There is no computer opponent. The simulated friend plays any legal move.
+
+The rules are in `games/chess/rules.ts` and know nothing of phones. `chess.ts` adds
+what two people settle between them. All of it, the end of the time too, is an input
+that the host commits like a move, so it needed no change to the wire format.
+
+**A lost link starts the round again**, as in every game. In a long game of chess that
+hurts more than elsewhere.
+
 ### The simulated friend
 
 It is called Robot, and it has a whole phone of its own inside your app: its own
@@ -312,7 +338,8 @@ radio (`FakeNearby`), room and tick loop, on the `typical` latency profile.
   choice: always best of 3.
 - **Choosing a game:** it agrees to yours after 1.5 s. If you take longer than 4 s
   it chooses first: tic-tac-toe, then Pong, then Sea Battle, then Card Match in
-  both sizes, then Darts, then Find the Face, and so on in turn. Nothing starts until you agree too.
+  both sizes, then Darts, then Find the Face, then Chess
+  without and with a clock, and so on in turn. Nothing starts until you agree too.
 - It always wants the next round and a rematch, and it never leaves first.
 - It has no screen, so there is no QR code of its to scan.
 
@@ -443,6 +470,11 @@ Filter by test name with `-t "bad"`, and re-run on save with `npx vitest`.
 | `ui/__tests__/darts.determinism.test.ts` | Whole darts matches over `FakeTransport`, per latency profile and with reordering: both phones show the same flight and the same score for every dart, and the log replays to the same state. Also that the thrower's own dart is there at once, whatever the link is like. |
 | `games/findface/__tests__/replay.determinism.test.ts` | Recorded Find the Face rounds with pinned final hashes, one full of inputs the rules must ignore, and 100 random ones |
 | `ui/__tests__/findFace.determinism.test.ts` | Whole Find the Face matches over `FakeTransport`, per latency profile and with reordering: both phones agree, and the log replays to the same state. Six ways to cheat, from either side |
+| `games/chess/__tests__/replay.determinism.test.ts` | The chess rules alone: recorded games with pinned final hashes, and random ones. |
+| `games/chess/__tests__/perft*.determinism.test.ts` | Only in `:full`: how many positions there are after five moves from six known ones, against the published counts. Depths 1 to 4 are in `npm test`. |
+| `games/chess/__tests__/rounds.determinism.test.ts` | Recorded chess rounds with pinned final hashes: colours, draw offers, resigning, the clock, and inputs the rules must ignore. Also 12 random ones (300 in `:full`). |
+| `ui/__tests__/chess.determinism.test.ts` | Whole chess matches with and without a clock over `FakeTransport`, per latency profile and with reordering: both phones agree after every move, and the log replays to the same state. Also resigning out of turn and draw offers. |
+| `ui/__tests__/chessClock.determinism.test.ts` | The end of the time over `FakeTransport`, per latency profile and with reordering: it is one input of the host's, at the exact tick, and a guest's move that comes too late for it is taken back. |
 | `framework/__tests__/deadline.determinism.test.ts` | A turn-based game in which something happens at a tick of its own, without a move. Both phones get there by themselves and agree at the next move. |
 | `ui/__tests__/pong.determinism.test.ts` | Two phones playing Pong through the whole stack, per latency profile. Host, guest and a plain replay must agree on every tick. |
 | `framework/__tests__/rollback.determinism.test.ts` | A realtime match with rollback, per latency profile. Host, guest and a plain replay of both players' inputs must agree on every tick. 500 ticks here, 10,000 ticks × 20 seeds in `:full`. |

@@ -27,7 +27,7 @@ const inRoom = (r: Partial<RoomView>, v: Partial<ShellView> = {}): ShellView => 
 const hiding = (stage: 'commit' | 'play' | 'reveal', ready = true): State => [
   'home',
   inRoom({}, {
-    game: { gameId: 3, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0], secret: { stage, ready, friendReady: false, theirs: null } },
+    game: { gameId: 3, phase: { kind: 'playing', round: 1 }, board: null, points: [0, 0], clock: null, secret: { stage, ready, friendReady: false, theirs: null } },
   }),
 ];
 
@@ -103,7 +103,7 @@ it('news on the same screen does not hold the buttons up', () => {
 
 it('play and small news in a room do not hold the taps up', () => {
   const game = (isMyTurn: boolean, points: [number, number]): Partial<ShellView> => ({
-    game: { gameId: 1, phase: { kind: 'playing', round: 1 }, board: { isMyTurn }, points, secret: null },
+    game: { gameId: 1, phase: { kind: 'playing', round: 1 }, board: { isMyTurn }, points, clock: null, secret: null },
   });
   const same = (...states: State[]) => expect(new Set(states.map(shown)).size).toBe(1);
   same(

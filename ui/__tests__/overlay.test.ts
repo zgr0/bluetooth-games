@@ -4,6 +4,7 @@ import type { EndReason, Phase } from '../../framework/match/lobbyFsm';
 import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
+import { CHESS_10_ID, CHESS_ID } from '../../games/chess/chess';
 import { DARTS_ID } from '../../games/darts/darts';
 import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID, MEMORY_6X6_ID } from '../../games/memory/memory';
@@ -27,7 +28,7 @@ const OVER: Phase = { kind: 'round_over', round: 1, result: WON, localRematch: f
 const DEAD: Phase = { kind: 'ended', reason: { kind: 'session', failure: { kind: 'peer_timeout' } } };
 const view = (r: Partial<RoomView> = {}, phase: Phase | null = PLAYING): ShellView => ({
   mode: 'room', ticket: null, visible: 'no', hosts: [], problem: null, room: { ...ROOM, ...r },
-  game: phase && { gameId: 1, phase, board: null, points: [0, 0], secret: null }, simulated: false,
+  game: phase && { gameId: 1, phase, board: null, points: [0, 0], clock: null, secret: null }, simulated: false,
 });
 
 describe.each<Lang>(['en', 'tr'])('overlayFor, %s', (lang) => {
@@ -134,7 +135,7 @@ it('counts down to 1 and stays there: the room says when the round begins', () =
 });
 
 it('knows the board of every game, and shows none for one it does not know', () => {
-  const game = { phase: PLAYING, points: [0, 0] as const, secret: null };
+  const game = { phase: PLAYING, points: [0, 0] as const, clock: null, secret: null };
   const board = { cells: [] };
   expect(boardOf({ ...game, gameId: TICTACTOE_ID, board })).toEqual({ kind: 'ttt', view: board });
   expect(boardOf({ ...game, gameId: TICTACTOE_ID, board: null })).toEqual({ kind: 'ttt', view: null }); // before the first round
@@ -143,6 +144,7 @@ it('knows the board of every game, and shows none for one it does not know', () 
   for (const gameId of [MEMORY_4X4_ID, MEMORY_6X6_ID]) expect(boardOf({ ...game, gameId, board })).toEqual({ kind: 'memory', view: board });
   expect(boardOf({ ...game, gameId: DARTS_ID, board })).toEqual({ kind: 'darts', view: board });
   expect(boardOf({ ...game, gameId: FINDFACE_ID, board })).toEqual({ kind: 'face', view: board });
+  for (const gameId of [CHESS_ID, CHESS_10_ID]) expect(boardOf({ ...game, gameId, board })).toEqual({ kind: 'chess', view: board });
   expect(boardOf({ ...game, gameId: 99, board })).toBeNull();
   expect(boardOf(null)).toBeNull();
 });

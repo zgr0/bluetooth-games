@@ -208,11 +208,12 @@ export class MatchController<S, V, I, P = unknown> {
     return this.log;
   }
 
-  // --- internals ---------------------------------------------------------------
-
-  private roundTick(): number {
+  /** Ticks since the round began on this phone. The other phone's count is a little ahead or behind. */
+  roundTick(): number {
     return this.life.lastTick() - this.roundStartTick;
   }
+
+  // --- internals ---------------------------------------------------------------
 
   private viewOf(s: S, me: PlayerIndex): V {
     if (this.priv === null) return this.module.render.view(s, me);

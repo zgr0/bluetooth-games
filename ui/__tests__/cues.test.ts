@@ -7,6 +7,7 @@ import type { Phase } from '../../framework/match/lobbyFsm';
 import type { LinkStage } from '../../framework/room/linkStage';
 import type { RoomView } from '../../framework/room/room';
 import { newSeries } from '../../framework/room/series';
+import { CHESS_ID } from '../../games/chess/chess';
 import { DARTS_ID } from '../../games/darts/darts';
 import { FINDFACE_ID } from '../../games/findface/findface';
 import { MEMORY_4X4_ID } from '../../games/memory/memory';
@@ -38,7 +39,7 @@ const over = (player: 0 | 1 | null, peerRematch = false): Phase => ({
 const room = (r: Partial<RoomView> = {}): ShellView => ({ ...IDLE, mode: 'room', room: { ...LOBBY, ...r } });
 const inMatch = (game: Partial<NonNullable<ShellView['game']>>, r: Partial<RoomView> = {}): ShellView => ({
   ...room({ stage: 'match', ...r }),
-  game: { gameId: TICTACTOE_ID, phase: PLAYING, board: null, points: [0, 0], secret: null, ...game },
+  game: { gameId: TICTACTOE_ID, phase: PLAYING, board: null, points: [0, 0], clock: null, secret: null, ...game },
 });
 const turn = (isMyTurn: boolean, r: Partial<RoomView> = {}, phase: Phase = PLAYING) => inMatch({ board: { isMyTurn }, phase }, r);
 const pong = (a: number, b: number, r: Partial<RoomView> = {}, phase: Phase = PLAYING) =>
@@ -46,6 +47,7 @@ const pong = (a: number, b: number, r: Partial<RoomView> = {}, phase: Phase = PL
 const sea = (isMyTurn: boolean, hits = 0, stage: 'commit' | 'play' | 'reveal' = 'play') =>
   inMatch({ gameId: SEABATTLE_ID, board: { isMyTurn, hits }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
 const cards = (isMyTurn: boolean, pairs: number, friendPairs = 0) => inMatch({ gameId: MEMORY_4X4_ID, board: { isMyTurn, pairs, friendPairs } });
+const chess = (isMyTurn: boolean, offer = '') => inMatch({ gameId: CHESS_ID, board: { isMyTurn, offer } });
 const darts = (isMyTurn: boolean, thrown: number) => inMatch({ gameId: DARTS_ID, board: { isMyTurn, thrown } });
 const faces = (isMyTurn: boolean, stage: 'commit' | 'play' = 'play') =>
   inMatch({ gameId: FINDFACE_ID, board: { isMyTurn }, secret: { stage, ready: true, friendReady: stage !== 'commit', theirs: null } });
@@ -64,6 +66,7 @@ describe('cuesFor', () => {
     ['our shot has hit', sea(true, 3), sea(true, 4), 'point'],
     ['we have found a pair', cards(true, 2), cards(true, 3), 'point'],
     ['the friend’s miss is turned back', cards(false, 2, 1), cards(true, 2, 1), 'your_turn'],
+    ['the friend has moved', chess(false), chess(true), 'your_turn'],
     ['the friend’s dart has landed', darts(false, 3), darts(true, 4), 'your_turn'],
     ['both have picked a face, and we begin', faces(true, 'commit'), faces(true), 'your_turn'],
     ['the friend has asked', faces(false), faces(true), 'your_turn'],

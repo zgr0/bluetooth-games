@@ -4,6 +4,8 @@ import { RoomCodec } from '../../framework/room/roomMessages';
 import type { BestOf } from '../../framework/room/series';
 import { TickLoop } from '../../framework/tickLoop';
 import { dartsBot } from '../../games/darts/bot';
+import { CHESS_10_ID, CHESS_ID, type ChessView } from '../../games/chess/chess';
+import { chessBot } from '../../games/chess/bot';
 import { DARTS_ID, type DartsView } from '../../games/darts/darts';
 import { CAST, QUESTIONS } from '../../games/findface/cast';
 import { FINDFACE_ID } from '../../games/findface/findface';
@@ -37,6 +39,7 @@ function watched(phone: Nearby) {
   return { nearby, opened };
 }
 
+const isChess = ({ game }: ShellView) => game?.gameId === CHESS_ID || game?.gameId === CHESS_10_ID;
 const stateOf = ({ mode, room }: ShellView) => (room === null ? mode : `${room.stage} ${room.link}`);
 
 /**
@@ -117,7 +120,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
 
   const choose = (theirs: number | null | undefined): ShellCommand =>
     // Mostly what the friend wants, or they would hardly ever play.
-    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID]) });
+    ({ type: 'choose', gameId: theirs != null && !chance(4) ? theirs : pick([PONG_ID, TICTACTOE_ID, SEABATTLE_ID, MEMORY_4X4_ID, MEMORY_6X6_ID, DARTS_ID, FINDFACE_ID, CHESS_ID, CHESS_10_ID]) });
   const inRoom = (theirs: number | null | undefined): ShellCommand =>
     pick<() => ShellCommand>([
       () => ({ type: 'rounds', bestOf: pick<BestOf>([1, 1, 3, 5]) }),
@@ -144,6 +147,7 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
   };
 
   const throwAt = dartsBot(seed);
+  const moveAt = chessBot(seed);
 
   const calmDown = () => {
     fault?.end();
@@ -198,6 +202,17 @@ function evening(seed: number, profile: ProfileName, left: Set<string>, met: Set
         if (game?.gameId !== DARTS_ID || game.board === null) continue;
         // Whether it is their turn or not, and now and then to no place at all.
         app.send({ type: 'move', intent: chance(9) ? { x: rng.range(-1000, 1000), y: NaN } : throwAt(game.board as DartsView) });
+      }
+      n.run(60);
+    }
+    // Many moves, and now and then something that is none, or an end that somebody has chosen.
+    for (let k = 12; k > 0 && apps.some((app) => isChess(app.view())); k--) {
+      for (const app of apps) {
+        const board = app.view().game?.board as ChessView | null | undefined;
+        if (!isChess(app.view()) || board == null) continue;
+        const other = () => ({ kind: pick(['draw', 'draw', 'decline', 'flag', 'resign', 'move', 'nothing']), move: rng.range(-5, 0x10000) });
+        const intent = chance(25) ? other() : moveAt(board);
+        if (intent !== null) app.send({ type: 'move', intent });
       }
       n.run(60);
     }
